@@ -2,6 +2,10 @@
 
 轻缺口是一款用 Flutter 编写的中文 Android 应用。你可以记录三餐、运动和体重，在首页查看今天的热量收支，再从历史记录回看变化。
 
+**[下载最新版 Android APK](https://github.com/hzz219/BeLight/releases/latest/download/BeLight.apk)** · [查看版本说明和历史版本](https://github.com/hzz219/BeLight/releases)
+
+适用于 Android 6.0 及以上版本。
+
 ## 使用方式
 
 - **日常记录**：手动添加饮食和运动，从食物库搜索常吃的食物，或复用已经保存的餐食。基础记账可以离线使用。

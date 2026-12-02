@@ -1,0 +1,33 @@
+name: pure_deficit
+description: 轻缺口，本地饮食、运动与体重记录。
+publish_to: none
+version: 2.1.1+6
+environment:
+  sdk: ^3.8.1
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  provider: ^6.1.5
+  sqflite: 2.4.2
+  path: ^1.9.1
+  flutter_secure_storage: 9.2.4
+  http: ^1.4.0
+  image_picker: 1.1.2
+  flutter_image_compress: 2.4.0
+  intl: ^0.20.2
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: BarlowCondensed
+      fonts:
+        - asset: assets/fonts/BarlowCondensed-BoldItalic.ttf
+          weight: 700
+          style: italic

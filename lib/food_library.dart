@@ -1,0 +1,209 @@
+import 'package:sqflite/sqflite.dart';
+import 'domain.dart';
+
+const foodGroups = ['主食', '蛋奶肉', '蔬果', '饮品外卖'];
+final _portion = RegExp(
+  r'\s*[（(]?\s*(?:(?:[×xX*]\s*)?\d+(?:\.\d+)?\s*(?:克|g|毫升|ml|片|根|个|份|碗|杯|盒|颗)|[×xX*]\s*\d+(?:\.\d+)?)\s*[）)]?$',
+  caseSensitive: false,
+);
+String cleanFood(String name) => name.trim().replaceFirst(_portion, '').trim();
+String foodKey(String name) =>
+    cleanFood(name).toLowerCase().replaceAll(RegExp(r'[\s·，,、（）()]+'), '');
+String amount(double value) =>
+    value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+
+class Food {
+  final RowData row;
+  const Food(this.row);
+  int get id => row['id'] as int;
+  String get name => row['name'] as String;
+  String get unit => row['unit_label'] as String;
+  double get step => number(row, 'default_step');
+  double get kcal => number(row, 'kcal_per_unit');
+  int calories(double qty) => (kcal * qty).round();
+  RegExpMatch? get measure => RegExp(
+    r'^(\d+(?:\.\d+)?)\s*(g|ml|克|毫升)$',
+    caseSensitive: false,
+  ).firstMatch(unit);
+  double get factor => double.tryParse(measure?.group(1) ?? '') ?? 1;
+  String get displayedUnit => measure?.group(2) ?? unit;
+  String portion(double qty) => '${amount(qty * factor)}$displayedUnit';
+}
+
+class FoodLibrary {
+  static Future<void> create(DatabaseExecutor db) async {
+    await db.execute(
+      """CREATE TABLE food_library(id INTEGER PRIMARY KEY,name TEXT NOT NULL CHECK(length(trim(name))>0),name_key TEXT NOT NULL UNIQUE,category TEXT NOT NULL CHECK(category IN ('主食','蛋奶肉','蔬果','饮品外卖')),kcal_per_unit REAL NOT NULL CHECK(kcal_per_unit>=0),unit_label TEXT NOT NULL CHECK(length(trim(unit_label))>0),default_step REAL NOT NULL CHECK(default_step>0),source TEXT NOT NULL CHECK(source IN ('preset','custom','ai_promoted')),use_count INTEGER NOT NULL DEFAULT 0 CHECK(use_count>=0),is_favorite INTEGER NOT NULL DEFAULT 0 CHECK(is_favorite IN(0,1)),last_used_at TEXT)""",
+    );
+    await db.execute(
+      """CREATE TABLE ai_food_stats(name_key TEXT PRIMARY KEY,name TEXT NOT NULL,times INTEGER NOT NULL CHECK(times>0),total_kcal INTEGER NOT NULL CHECK(total_kcal>=0))""",
+    );
+    await seed(db);
+  }
+
+  static Future<void> seed(DatabaseExecutor tx) async {
+    final batch = tx.batch();
+    for (final (group, foods) in presets.indexed) {
+      for (final (name, kcal, unit) in foods) {
+        batch.insert('food_library', {
+          'name': name,
+          'name_key': foodKey(name),
+          'category': foodGroups[group],
+          'kcal_per_unit': kcal,
+          'unit_label': unit,
+          'default_step': unit == '100g' ? 0.5 : 1,
+          'source': 'preset',
+        }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<RowData>> use(
+    DatabaseExecutor tx,
+    Map<int, double> picks,
+    DateTime now,
+  ) async {
+    final rows = <RowData>[];
+    for (final entry in picks.entries) {
+      final qty = entry.value;
+      if (!qty.isFinite || qty <= 0 || qty > 10000) {
+        throw const FormatException('食物数量无效');
+      }
+      final foods = await tx.query(
+        'food_library',
+        where: 'id=?',
+        whereArgs: [entry.key],
+      );
+      if (foods.isEmpty) {
+        throw const FormatException('食物库已变更，请重新选择');
+      }
+      final f = Food(foods.single);
+      rows.add({
+        'name': '${f.name} · ${f.portion(qty)}',
+        'kcal': f.calories(qty),
+      });
+      await tx.rawUpdate(
+        'UPDATE food_library SET use_count=use_count+1,last_used_at=? WHERE id=?',
+        [now.toIso8601String(), f.id],
+      );
+    }
+    return rows;
+  }
+
+  static Future<void> recognized(
+    DatabaseExecutor tx,
+    RowData item,
+    DateTime now,
+  ) async {
+    final raw = item['name'] as String,
+        key = foodKey(raw),
+        name = cleanFood(raw);
+    if (key.isEmpty) return;
+    final updated = await tx.rawUpdate(
+      'UPDATE ai_food_stats SET times=times+1,total_kcal=total_kcal+? WHERE name_key=?',
+      [item['kcal'], key],
+    );
+    if (updated == 0) {
+      await tx.insert('ai_food_stats', {
+        'name_key': key,
+        'name': name,
+        'times': 1,
+        'total_kcal': item['kcal'],
+      });
+    }
+    final stat = (await tx.query(
+      'ai_food_stats',
+      where: 'name_key=?',
+      whereArgs: [key],
+    )).single;
+    if ((stat['times'] as int) < 2) return;
+    final existing = await tx.query(
+      'food_library',
+      where: 'name_key=?',
+      whereArgs: [key],
+    );
+    if (existing.isEmpty) {
+      await tx.insert('food_library', {
+        'name': name,
+        'name_key': key,
+        'category': inferGroup(name),
+        'kcal_per_unit': number(stat, 'total_kcal') / number(stat, 'times'),
+        'unit_label': '份',
+        'default_step': 1,
+        'source': 'ai_promoted',
+        'use_count': 2,
+        'last_used_at': now.toIso8601String(),
+      });
+    } else {
+      final first = stat['times'] == 2 ? 2 : 1;
+      await tx.rawUpdate(
+        "UPDATE food_library SET source='ai_promoted',use_count=use_count+?,last_used_at=? WHERE name_key=?",
+        [first, now.toIso8601String(), key],
+      );
+    }
+  }
+
+  static String inferGroup(String name) {
+    if (RegExp('蛋|奶|肉|鱼|虾|豆腐|豆浆').hasMatch(name)) return '蛋奶肉';
+    if (RegExp('菜|瓜|茄|果|蕉|橙|梨|莓').hasMatch(name)) return '蔬果';
+    if (RegExp('饭|面|包|薯|米|麦|饼').hasMatch(name)) return '主食';
+    return '饮品外卖';
+  }
+
+  static const presets = <List<(String, int, String)>>[
+    [
+      ('米饭', 116, '100g'),
+      ('杂粮饭', 118, '100g'),
+      ('全麦面包', 80, '片'),
+      ('玉米', 112, '根'),
+      ('红薯', 86, '100g'),
+      ('燕麦', 152, '40g'),
+      ('面条', 220, '碗'),
+      ('包子', 180, '个'),
+      ('馒头', 223, '100g'),
+      ('小米粥', 46, '100g'),
+      ('土豆', 77, '100g'),
+      ('山药', 57, '100g'),
+    ],
+    [
+      ('水煮蛋', 75, '个'),
+      ('鸡蛋白', 17, '个'),
+      ('纯牛奶', 150, '250ml'),
+      ('无糖豆浆', 78, '250ml'),
+      ('鸡胸肉', 165, '100g'),
+      ('瘦牛肉', 143, '100g'),
+      ('清蒸鱼', 112, '100g'),
+      ('基围虾', 93, '100g'),
+      ('嫩豆腐', 62, '100g'),
+      ('无糖酸奶', 72, '100g'),
+      ('猪里脊', 155, '100g'),
+      ('鸡腿肉', 181, '100g'),
+    ],
+    [
+      ('绿叶菜', 23, '100g'),
+      ('黄瓜', 30, '根'),
+      ('番茄', 28, '个'),
+      ('苹果', 95, '个'),
+      ('香蕉', 90, '根'),
+      ('西兰花', 34, '100g'),
+      ('胡萝卜', 41, '100g'),
+      ('橙子', 62, '个'),
+      ('草莓', 32, '100g'),
+      ('梨', 85, '个'),
+      ('香菇', 26, '100g'),
+    ],
+    [
+      ('美式咖啡', 5, '杯'),
+      ('无糖拿铁', 130, '杯'),
+      ('隆江猪脚饭', 650, '份'),
+      ('麻辣烫', 480, '碗'),
+      ('轻食沙拉', 320, '份'),
+      ('无糖茶', 0, '杯'),
+      ('鲜橙汁', 110, '250ml'),
+      ('牛肉粉', 510, '碗'),
+      ('鸡肉卷', 360, '个'),
+      ('番茄鸡蛋饭', 490, '份'),
+    ],
+  ];
+}

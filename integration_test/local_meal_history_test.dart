@@ -21,7 +21,7 @@ class _Offline extends HttpOverrides {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('历史复用、微调、单餐小计与定时检查均离线完成', (t) async {
+  testWidgets('未配置 AI 时历史复用、微调与单餐小计均离线完成', (t) async {
     FlutterSecureStorage.setMockInitialValues({});
     final file = 'qa-reuse-${DateTime.now().microsecondsSinceEpoch}.db';
     final store = await LocalDb.open(filename: file);
@@ -36,12 +36,6 @@ void main() {
       await db.close();
       await deleteDatabase(p.join(await getDatabasesPath(), file));
     });
-    await store.apis.save(
-      name: '离线测试',
-      baseUrl: 'http://127.0.0.1:1/v1',
-      modelName: 'offline',
-      key: 'test-only',
-    );
     for (final id in [1, 2]) {
       await db.insert('profiles', {
         'id': id,
@@ -248,7 +242,7 @@ void main() {
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
 
-    // Check the cached local snapshot again after the normal refresh interval.
+    // Foreground validation also works without a configured provider.
     now = now.add(const Duration(minutes: 21));
     await ledger.checkDate();
     expect(offline.attempts, 0);

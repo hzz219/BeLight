@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import 'api_store.dart';
 import 'domain.dart';
 import 'food_library.dart';
+import 'daily_advice.dart';
 export 'api_store.dart';
 
 class LocalDb {
@@ -368,7 +369,8 @@ class LocalDb {
                 cache.entries.any(
                   (e) =>
                       !{'calm', 'light', 'fire'}.contains(e.key) ||
-                      e.value is! String,
+                      (e.value is! String &&
+                          CachedAdvice.parse(e.value) == null),
                 )) {
               throw const FormatException('备份建议缓存无效');
             }

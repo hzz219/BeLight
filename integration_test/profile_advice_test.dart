@@ -90,10 +90,11 @@ void main() {
     };
     await store.db.insert('profiles', plan);
     await store.db.insert('profiles', {...plan, 'id': 2, 'name': '其他角色'});
+    final signature = adviceDataSignature([], Plan(plan), 70);
     final oldCache = jsonEncode({
-      'calm': '旧舒缓建议',
-      'light': '旧日常建议',
-      'fire': '旧训练建议',
+      'calm': CachedAdvice('旧舒缓建议', signature, 'noon').toJson(),
+      'light': CachedAdvice('旧日常建议', signature, 'noon').toJson(),
+      'fire': CachedAdvice('旧训练建议', signature, 'noon').toJson(),
     });
     final oldTime = now
         .subtract(const Duration(minutes: 1))
@@ -228,20 +229,12 @@ void main() {
       expect(find.text(message), findsOneWidget);
       final state = await day();
       expect(jsonDecode(state['adviceByStyleJson'] as String), {
-        'fire': message,
+        'fire': CachedAdvice(
+          message,
+          adviceDataSignature(ledger.entries, ledger.profile!, ledger.kg),
+          'noon',
+        ).toJson(),
       });
-      expect(state['lastAutoRefreshAt'], now.millisecondsSinceEpoch);
-      expect(jsonDecode(state['lastAdviceDataSignature'] as String), [
-        0,
-        0,
-        0,
-        ledger.budget,
-        61.0,
-        180,
-        1.2,
-        '新忌口',
-        snapshots.last['limits'],
-      ]);
       await count(sequence);
     }
 
@@ -308,7 +301,7 @@ void main() {
       mode: 'log',
       noteText: '鸡蛋',
       selectedMealType: '早餐',
-      advicePlan: advicePlanKey(ledger.profile!, ledger.kg),
+      adviceContext: ledger.draftAdviceContext,
       result: oldEstimate,
       items: oldEstimate.items,
     );
@@ -331,13 +324,10 @@ void main() {
     await slow;
     await expectFresh(3);
     expect(snapshots.last['limits'], '膝盖不适');
-    final current = await day();
     final restoredDraft = PendingAiDraft.decode(jsonEncode(oldDraft.toJson()));
     await ledger.confirmDraft(restoredDraft);
     expect(ledger.eaten, 70);
-    expect(ledger.visibleAdvice, '计划建议 3');
-    expect(await day(), current);
-    await count(3);
+    await expectFresh(4);
     expect((await day(owner: 2))['adviceByStyleJson'], oldCache);
     expect((await day(date: otherDay))['adviceByStyleJson'], oldCache);
   });

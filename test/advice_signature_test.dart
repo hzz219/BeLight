@@ -42,6 +42,7 @@ void main() {
       1.2,
       '无糖',
       '膝伤',
+      4,
     ]);
     expect(adviceDataSignature(entries.reversed.toList(), p, weight), original);
     final previous = advicePlanKey(p, weight);
@@ -82,47 +83,41 @@ void main() {
     );
   });
 
-  test('升级保留最后建议对应的三项数值、能识别后续记账，并可重复执行', () {
-    final p = plan();
-    final data = adviceDataSignature(entries, p, weight);
-    expect(upgradeAdviceSignature('440|200|2', p, weight), data);
-    final older = upgradeAdviceSignature('140|0|1', p, weight)!;
-    expect((jsonDecode(older) as List).take(3), [140, 0, 1]);
-    expect(older, isNot(data));
-    expect(upgradeAdviceSignature(older, p, weight), older);
-    expect(upgradeAdviceSignature(null, p, weight), isNull);
-    expect(upgradeAdviceSignature('损坏的指纹', p, weight), '损坏的指纹');
+  test('本地时段边界及跨午夜夜间', () {
+    for (final (hour, minute, slot) in [
+      (3, 59, 'night'),
+      (4, 0, 'morning'),
+      (10, 59, 'morning'),
+      (11, 0, 'noon'),
+      (15, 59, 'noon'),
+      (16, 0, 'evening'),
+      (20, 59, 'evening'),
+      (21, 0, 'night'),
+      (0, 0, 'night'),
+    ]) {
+      final time = DateTime(2026, 12, 2, hour, minute);
+      expect(getTimeSlot(time), slot);
+      expect(getTimeSlot(time.toUtc()), slot);
+    }
   });
 
-  test('计划变更或手动刷新可处理待更新的计划，成功后恢复常规规则', () {
-    final now = DateTime(2026, 12, 1, 20);
-    final row = {
-      'lastAutoRefreshAt': now.millisecondsSinceEpoch,
-      'planAdviceRevision': 2,
-      'planAdvicePending': 1,
-    };
-    final waiting = DailyAdvice.fromRow(row);
-    expect(waiting.planRevision, 2);
-    expect(waiting.planPending, isTrue);
-    for (final trigger in AdviceTrigger.values) {
-      expect(
-        waiting.allows(trigger, Style.calm, 'new', now),
-        trigger == AdviceTrigger.planChange || trigger == AdviceTrigger.manual,
+  test('独立持久化三种风格；无时段的旧缓存、空白正文及过期缓存均失效', () {
+    final old = DailyAdvice.fromRow({'adviceByStyleJson': '{"fire":"旧文案"}'});
+    expect(old.textFor(Style.fire, 'data', 'noon'), isEmpty);
+    var cache = old;
+    for (final style in Style.values) {
+      cache = DailyAdvice.fromRow(
+        cache.updated(style, CachedAdvice(style.label, 'data', 'noon')),
       );
     }
-    final saved = DailyAdvice.fromRow({
-      ...row,
-      ...waiting.updated(Style.calm, '新建议', 'new', now),
-    });
-    expect(saved.planPending, isFalse);
-    expect(saved.planRevision, 2);
+    for (final style in Style.values) {
+      expect(cache.textFor(style, 'data', 'noon'), style.label);
+      expect(cache.textFor(style, 'new', 'noon'), isEmpty);
+      expect(cache.textFor(style, 'data', 'evening'), isEmpty);
+    }
     expect(
-      saved.allows(AdviceTrigger.planChange, Style.calm, 'new', now),
+      const CachedAdvice('  ', 'data', 'noon').valid('data', 'noon'),
       isFalse,
     );
-    expect(saved.allows(AdviceTrigger.manual, Style.calm, 'new', now), isTrue);
-    final legacy = DailyAdvice.fromRow({});
-    expect(legacy.planRevision, 0);
-    expect(legacy.planPending, isFalse);
   });
 }

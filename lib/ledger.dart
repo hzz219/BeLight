@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
@@ -14,12 +15,25 @@ import 'domain.dart';
 import 'food_library.dart';
 import 'theme.dart';
 
+typedef _AdviceRequest = ({
+  int owner,
+  String day,
+  int revision,
+  Style style,
+  String data,
+  String slot,
+});
+
 class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   final LocalDb store;
   final DateTime Function() _now;
-  Ledger(this.store, {DateTime Function() now = DateTime.now})
-    : _now = now,
-      date = logicalDate(now());
+  final Future<String> Function(LocalDb, RowData) requestAdvice;
+  Ledger(
+    this.store, {
+    DateTime Function() now = DateTime.now,
+    this.requestAdvice = AiService.refreshAdvice,
+  }) : _now = now,
+       date = logicalDate(now());
   List<Plan> profiles = [];
   Plan? profile;
   String date;
@@ -27,7 +41,8 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Style style = Style.light;
   List<RowData> entries = [];
   Timer? _timer;
-  Timer? _adviceTimer;
+  Timer? _styleTimer;
+  int _styleRevision = 0;
   bool _disposed = false;
   int boardPage = 0;
   Future<void> rememberBoard(int page) async {
@@ -100,8 +115,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       draft.result.comment,
       draft.result.warning,
       draftId: draft.id,
-      nextMealAdvice: draft.mode == 'log' ? draft.result.advice.trim() : null,
-      draftPlan: draft.advicePlan,
+      draft: draft,
     );
     await discardDraft(draft);
   }
@@ -110,163 +124,131 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   static const _dayWhere = 'profile_id=? AND logical_date=?';
   DailyAdvice _dailyAdvice = const DailyAdvice();
   int _adviceRevision = 0;
-  String visibleAdvice = '';
-  final _inFlight = <(int, String, int)>{};
+  final _inFlight = <_AdviceRequest>{};
   DateTime? _lastManualTap;
+  String get _signature => adviceDataSignature(entries, profile!, kg);
+  _AdviceRequest get _currentRequest => (
+    owner: profile!.id,
+    day: date,
+    revision: _dailyAdvice.planRevision,
+    style: style,
+    data: _signature,
+    slot: getTimeSlot(_now()),
+  );
+  String _draftContext(_AdviceRequest r) =>
+      jsonEncode([r.owner, r.day, r.revision, r.style.name, r.data, r.slot]);
+  String get draftAdviceContext => _draftContext(_currentRequest);
+  String get visibleAdvice => profile == null
+      ? ''
+      : _dailyAdvice.textFor(style, _signature, getTimeSlot(_now()));
+  bool get adviceRequestInFlight =>
+      profile != null && _inFlight.contains(_currentRequest);
   bool get adviceBusy =>
-      _inFlight.contains((profile?.id, date, _dailyAdvice.planRevision));
+      profile != null && (_styleTimer != null || adviceRequestInFlight);
   (int, String, int)? get pendingPlanAdvice =>
-      profile != null && _dailyAdvice.planPending
+      profile != null &&
+          _dailyAdvice.planPending &&
+          (profile!.id, date, _dailyAdvice.planRevision) != _releasedPlan
       ? (profile!.id, date, _dailyAdvice.planRevision)
       : null;
 
-  Future<void> refreshChangedPlan() => _autoAdvice(AdviceTrigger.planChange);
+  void _cancelStyleTimer() {
+    _styleTimer?.cancel();
+    _styleTimer = null;
+  }
 
-  Future<void> _autoAdvice(AdviceTrigger trigger) async {
+  (int, String, int)? _releasedPlan;
+
+  Future<void> refreshChangedPlan() async {
+    _releasedPlan = pendingPlanAdvice;
+    await _autoAdvice();
+  }
+
+  Future<void> _autoAdvice({bool force = false}) async {
     try {
-      await _refreshAdvice(trigger);
-    } catch (_) {
-      // Keep displaying the saved advice when an automatic request fails.
+      await _refreshAdvice(force: force);
+    } catch (e) {
+      // A failed request leaves the cache invalid for the next eligible event.
+      debugPrint('自动建议更新失败：${e.runtimeType}');
     }
   }
 
   Future<void> refreshAdviceManually() async {
     if (date != logicalDate(_now())) await reload();
-    await _refreshAdvice(AdviceTrigger.manual);
-  }
-
-  Future<void> _refreshAdvice(AdviceTrigger trigger) async {
-    if (_disposed || profile == null || date != logicalDate(_now())) return;
-    final now = _now(), owner = profile!.id, day = date, mode = style;
-    final data = adviceDataSignature(entries, profile!, kg),
-        saved = _dailyAdvice;
-    if (!saved.allows(trigger, mode, data, now)) return;
-    if (trigger == AdviceTrigger.clock &&
-        _inFlight.any((key) => key.$1 == owner)) {
-      return;
-    }
-    if (trigger == AdviceTrigger.manual &&
-        _lastManualTap != null &&
+    final now = _now();
+    if (_lastManualTap != null &&
         now.difference(_lastManualTap!) < const Duration(seconds: 3)) {
       return;
     }
-    final request = (owner, day, saved.planRevision);
+    _lastManualTap = now;
+    _cancelStyleTimer();
+    await _refreshAdvice(force: true);
+  }
+
+  Future<void> _refreshAdvice({bool force = false}) async {
+    if (_disposed || profile == null || date != logicalDate(_now())) return;
+    if (pendingPlanAdvice != null && !force) return;
+    final request = _currentRequest;
+    if (!force && visibleAdvice.isNotEmpty) return;
     if (!_inFlight.add(request)) return;
-    if (trigger == AdviceTrigger.manual) _lastManualTap = now;
+    final plan = profile!, weight = kg;
+    final previous = _dailyAdvice.byStyle[style]?.toJson();
     notifyListeners();
     try {
-      final row = (await store.db.query(
-        'days',
-        where: _dayWhere,
-        whereArgs: [owner, day],
-      )).firstOrNull;
-      if (row == null) return;
-      final persisted = DailyAdvice.fromRow(row);
-      if (persisted.planRevision != saved.planRevision ||
-          !persisted.allows(trigger, mode, data, now)) {
-        return;
-      }
-      if (trigger == AdviceTrigger.clock && persisted.lastRefresh == null) {
-        // A fresh day at 04:00 can follow a request only seconds earlier.
-        final recent = await store.db.query(
+      final result = await requestAdvice(store, snapshot());
+      if (_disposed) return;
+      // Merge against the persisted row: different styles may finish out of order.
+      final latest = await store.db.transaction((tx) async {
+        final key = [request.owner, request.day];
+        final row = (await tx.query(
           'days',
-          columns: ['profile_id'],
-          where: 'profile_id=? AND lastAutoRefreshAt>?',
-          whereArgs: [
-            owner,
-            now.subtract(DailyAdvice.cooldown).millisecondsSinceEpoch,
-          ],
-          limit: 1,
-        );
-        if (recent.isNotEmpty) return;
-      }
-      final localSnapshot = trigger == AdviceTrigger.clock
-          ? await store.pref('local_reuse_clock_$owner')
-          : null;
-      if (_disposed ||
-          profile?.id != owner ||
-          date != day ||
-          (style != mode && !persisted.planPending) ||
-          _dailyAdvice.planRevision != saved.planRevision) {
-        return;
-      }
-      final requestData = adviceDataSignature(entries, profile!, kg);
-      // A clock tick after a local reuse must not request advice for that snapshot.
-      if (localSnapshot == '$day/$requestData') return;
-      final requestStyle = style;
-      final String result;
-      try {
-        result = await AiService.refreshAdvice(store, snapshot());
-      } on ApiUnavailable {
-        if (persisted.planPending) {
-          await _finishAdvice(owner, day, persisted, {'planAdvicePending': 0});
+          where: _dayWhere,
+          whereArgs: key,
+        )).firstOrNull;
+        if (row == null) return null;
+        final cache = DailyAdvice.fromRow(row);
+        if (cache.planRevision != request.revision ||
+            logicalDate(_now()) != request.day ||
+            getTimeSlot(_now()) != request.slot ||
+            !mapEquals(cache.byStyle[request.style]?.toJson(), previous)) {
+          return null;
         }
-        rethrow;
-      } catch (_) {
-        await _finishAdvice(owner, day, persisted, {
-          'lastAutoRefreshAt': _now().millisecondsSinceEpoch,
-          'planAdvicePending': 0,
-        });
-        rethrow;
+        final data = await _storedSignature(tx, key, plan, weight);
+        if (data != request.data) return null;
+        final update = cache.updated(
+          request.style,
+          CachedAdvice(result, data, request.slot),
+        );
+        await tx.update('days', update, where: _dayWhere, whereArgs: key);
+        return DailyAdvice.fromRow({...row, ...update});
+      });
+      if (!_disposed &&
+          latest != null &&
+          profile?.id == request.owner &&
+          date == request.day &&
+          _dailyAdvice.planRevision == latest.planRevision) {
+        _adviceRevision++;
+        _dailyAdvice = latest;
       }
-      await _finishAdvice(
-        owner,
-        day,
-        persisted,
-        persisted.updated(requestStyle, result, requestData, _now()),
-      );
     } finally {
       _inFlight.remove(request);
       if (!_disposed) notifyListeners();
     }
   }
 
-  Future<void> _finishAdvice(
-    int owner,
-    String day,
-    DailyAdvice saved,
-    RowData update,
+  Future<String> _storedSignature(
+    DatabaseExecutor tx,
+    List<Object> key,
+    Plan plan,
+    double weight,
   ) async {
-    if (_disposed) return;
-    final key = [owner, day];
-    final latest = await store.db.transaction((tx) async {
-      final row = (await tx.query(
-        'days',
-        where: _dayWhere,
-        whereArgs: key,
-      )).firstOrNull;
-      if (row == null) return null;
-      final current = DailyAdvice.fromRow(row);
-      // A slow response for a superseded plan must never fill its replacement's cache.
-      if (current.planRevision != saved.planRevision) return null;
-      // A confirmed log may already have provided newer advice during the request.
-      if (current.planPending != saved.planPending ||
-          current.lastRefresh != saved.lastRefresh ||
-          current.signature != saved.signature ||
-          !mapEquals(current.byStyle, saved.byStyle)) {
-        return current;
-      }
-      await tx.update('days', update, where: _dayWhere, whereArgs: key);
-      return DailyAdvice.fromRow({...row, ...update});
-    });
-    if (!_disposed &&
-        latest != null &&
-        profile?.id == owner &&
-        date == day &&
-        latest.planRevision == _dailyAdvice.planRevision) {
-      _adviceRevision++;
-      _showAdvice(latest, style, visibleAdvice);
-    }
-  }
-
-  void _showAdvice(DailyAdvice advice, Style mode, String previous) {
-    _dailyAdvice = advice;
-    visibleAdvice =
-        advice.byStyle[mode.name] ??
-        (advice.byStyle.containsValue(previous)
-            ? previous
-            : advice.byStyle.values.lastOrNull) ??
-        '';
+    final records = await tx.query(
+      'entries',
+      columns: ['category', 'kcal', 'created'],
+      where: _dayWhere,
+      whereArgs: key,
+    );
+    return adviceDataSignature(records, plan, weight);
   }
 
   int get eaten => sumCalories(entries.where((e) => e['category'] != '运动'));
@@ -288,12 +270,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     await reload();
     WidgetsBinding.instance.addObserver(this);
     _scheduleBoundary();
-    unawaited(_autoAdvice(AdviceTrigger.clock));
+    unawaited(_autoAdvice());
   }
 
   void _scheduleBoundary() {
     _timer?.cancel();
-    _adviceTimer?.cancel();
     final now = _now();
     final next = DateTime(
       now.year,
@@ -305,14 +286,13 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(checkDate());
       _scheduleBoundary();
     });
-    _adviceTimer = Timer.periodic(DailyAdvice.cooldown, (_) => checkDate());
   }
 
   Future<void> checkDate() async {
     if (date != logicalDate(_now())) {
       await reload();
     }
-    await _autoAdvice(AdviceTrigger.clock);
+    await _autoAdvice();
   }
 
   @override
@@ -322,21 +302,35 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       _scheduleBoundary();
     } else {
       _timer?.cancel();
-      _adviceTimer?.cancel();
+      _cancelStyleTimer();
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _cancelStyleTimer();
     _timer?.cancel();
-    _adviceTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  late Future<void> _latestReload;
   Future<void> reload() async {
-    final revision = ++_revision, adviceRevision = _adviceRevision;
+    var loading = _latestReload = _load();
+    // A concurrent write or profile switch can supersede this read. Its caller
+    // must see the final ledger before deciding whether to request advice.
+    while (true) {
+      await loading;
+      if (identical(loading, _latestReload)) return;
+      loading = _latestReload;
+    }
+  }
+
+  Future<void> _load() async {
+    final revision = ++_revision,
+        adviceRevision = _adviceRevision,
+        styleRevision = _styleRevision;
     final now = logicalDate(_now());
     final people = (await store.db.query(
       'profiles',
@@ -389,12 +383,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           where: _dayWhere,
           whereArgs: key,
         )).single;
-        final oldSignature = row['lastAdviceDataSignature'] as String?;
-        final upgraded = upgradeAdviceSignature(oldSignature, p, weight);
-        if (upgraded == oldSignature) return row;
-        final update = {'lastAdviceDataSignature': upgraded};
-        await tx.update('days', update, where: _dayWhere, whereArgs: key);
-        return {...row, ...update};
+        return row;
       });
       mode = Style.values.byName(d['style'] as String);
       advice = DailyAdvice.fromRow(d);
@@ -411,23 +400,17 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     boardPage = savedPage == '1' ? 1 : 0;
     final sameDay = p?.id == profile?.id && now == date;
     if (!sameDay) {
-      ++_styleChange;
-      _pendingStyle = null;
+      _cancelStyleTimer();
     }
-    // A request can finish while this reload is reading entries.
-    _showAdvice(
-      sameDay &&
-              adviceRevision != _adviceRevision &&
-              _dailyAdvice.planRevision >= advice.planRevision
-          ? _dailyAdvice
-          : advice,
-      mode,
-      sameDay ? visibleAdvice : '',
-    );
+    if (!sameDay ||
+        adviceRevision == _adviceRevision ||
+        advice.planRevision > _dailyAdvice.planRevision) {
+      _dailyAdvice = advice;
+    }
     profiles = people;
     profile = p;
     kg = weight;
-    style = mode;
+    if (!sameDay || styleRevision == _styleRevision) style = mode;
     entries = logs;
     date = now;
     notifyListeners();
@@ -492,7 +475,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     });
     await reload();
     if (creating && profile?.id == id) {
-      unawaited(_autoAdvice(AdviceTrigger.profile));
+      unawaited(_autoAdvice());
     }
   }
 
@@ -501,44 +484,47 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     await store.setPref('active', '$id');
     await reload();
     if (profile?.id == id && id != oldId) {
-      unawaited(_autoAdvice(AdviceTrigger.profile));
+      unawaited(_autoAdvice());
     }
   }
 
-  int _styleChange = 0;
-  Style? _pendingStyle;
   Future<void> setStyle(Style value) async {
     if (date != logicalDate(_now())) await reload();
-    if (profile == null || (_pendingStyle ?? style) == value) return;
-    final owner = profile!.id, day = date, change = ++_styleChange;
-    _pendingStyle = value;
-    try {
-      await store.db.update(
-        'days',
-        {'style': value.name},
-        where: _dayWhere,
-        whereArgs: [owner, day],
-      );
-      if (change != _styleChange) return;
-      await reload();
-      if (change == _styleChange &&
-          profile?.id == owner &&
-          date == day &&
-          style == value) {
-        await _autoAdvice(AdviceTrigger.style);
-      }
-    } finally {
-      if (change == _styleChange) _pendingStyle = null;
+    if (_disposed || profile == null || style == value) return;
+    _cancelStyleTimer();
+    final owner = profile!.id, day = date;
+    _styleRevision++;
+    style = value;
+    final saved = store.db.update(
+      'days',
+      {'style': value.name},
+      where: _dayWhere,
+      whereArgs: [owner, day],
+    );
+    if (visibleAdvice.isEmpty) {
+      _styleTimer = Timer(const Duration(milliseconds: 1500), () async {
+        _styleTimer = null;
+        if (!_disposed &&
+            profile?.id == owner &&
+            date == day &&
+            style == value) {
+          notifyListeners();
+          await _autoAdvice();
+        }
+      });
     }
+    notifyListeners();
+    await saved;
   }
 
   Future<void> weight(double value) async {
+    final before = _signature, owner = profile!.id;
     await store.db.insert('weights', {
       'profile_id': profile!.id,
       'logical_date': logicalDate(_now()),
       'kg': value,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await reload();
+    await _reloadAfterWrite(owner, logicalDate(_now()), before: before);
   }
 
   Future<void> add(
@@ -603,7 +589,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       targetMealType,
       source.comment,
       source.warning,
-      localReuse: true,
       imagePath: path != null && File(path).existsSync() ? path : null,
     );
     try {
@@ -619,18 +604,14 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     String comment,
     bool warning, {
     Map<int, double>? picks,
-    bool localReuse = false,
     String? imagePath,
     String? draftId,
-    String? nextMealAdvice,
-    String? draftPlan,
+    PendingAiDraft? draft,
   }) async {
     final now = _now(), id = profile!.id;
     final day = logicalDate(now), key = [id, day];
     final plan = profile!, weight = kg;
-    final planRevision = day == date ? _dailyAdvice.planRevision : 0;
-    final dayBudget = plan.budget(weight), dayBase = plan.baseTdee(weight);
-    await store.db.transaction((tx) async {
+    final reusedAdvice = await store.db.transaction((tx) async {
       if (draftId != null) {
         final key = 'confirmed_ai_$id';
         final receipt = await tx.query(
@@ -638,7 +619,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           where: 'key=?',
           whereArgs: [key],
         );
-        if (receipt.firstOrNull?['value'] == draftId) return;
+        if (receipt.firstOrNull?['value'] == draftId) return null;
         await tx.insert('prefs', {
           'key': key,
           'value': draftId,
@@ -647,6 +628,32 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       final logs = picks == null
           ? items
           : await FoodLibrary.use(tx, picks, now);
+      // Verify the AI estimate against the persisted pre-commit snapshot, including
+      // restored drafts, changes made while estimating, and the 04:00 boundary.
+      RowData? reusableDay;
+      if (draft != null &&
+          draft.canReuseAdvice &&
+          draft.adviceContext != null) {
+        final row = (await tx.query(
+          'days',
+          where: _dayWhere,
+          whereArgs: key,
+        )).firstOrNull;
+        if (row != null) {
+          final cache = DailyAdvice.fromRow(row);
+          final context = _draftContext((
+            owner: id,
+            day: day,
+            revision: cache.planRevision,
+            style: Style.values.byName(row['style'] as String),
+            data: await _storedSignature(tx, key, plan, weight),
+            slot: getTimeSlot(now),
+          ));
+          if (!cache.planPending && draft.adviceContext == context) {
+            reusableDay = row;
+          }
+        }
+      }
       final counted = <String>{};
       for (final i in logs) {
         final itemId = await tx.insert(logTable(category), {
@@ -674,65 +681,40 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           await FoodLibrary.recognized(tx, i, now);
         }
       }
-      if (localReuse) {
-        final records = await tx.query(
-          'entries',
-          columns: ['category', 'kcal', 'created'],
-          where: _dayWhere,
-          whereArgs: key,
+      if (reusableDay != null) {
+        final cache = DailyAdvice.fromRow(reusableDay);
+        final data = await _storedSignature(tx, key, plan, weight);
+        final update = cache.updated(
+          Style.values.byName(reusableDay['style'] as String),
+          CachedAdvice(draft!.result.advice.trim(), data, getTimeSlot(now)),
         );
-        await tx.insert('prefs', {
-          'key': 'local_reuse_clock_$id',
-          'value': '$day/${adviceDataSignature(records, plan, weight)}',
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await tx.update('days', update, where: _dayWhere, whereArgs: key);
       }
-      if (nextMealAdvice != null && nextMealAdvice.isNotEmpty) {
-        // A draft can be confirmed after the 04:00 boundary.
-        await tx.insert('days', {
-          'profile_id': id,
-          'logical_date': day,
-          'style': Style.light.name,
-          'budget': dayBudget,
-          'base': dayBase,
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        final row = (await tx.query(
-          'days',
-          where: _dayWhere,
-          whereArgs: key,
-        )).single;
-        final cache = DailyAdvice.fromRow(row);
-        // The entries still count when a restored draft's advice belongs to an older plan.
-        final samePlan = draftPlan == null
-            ? cache.planRevision == 0
-            : draftPlan == advicePlanKey(plan, weight);
-        if (cache.planPending ||
-            cache.planRevision != planRevision ||
-            !samePlan) {
-          return;
-        }
-        final records = await tx.query(
-          'entries',
-          columns: ['category', 'kcal', 'created'],
-          where: _dayWhere,
-          whereArgs: key,
-        );
-        await tx.update(
-          'days',
-          cache.updated(
-            Style.values.byName(row['style'] as String),
-            nextMealAdvice,
-            adviceDataSignature(records, plan, weight),
-            now,
-          ),
-          where: _dayWhere,
-          whereArgs: key,
-        );
-      }
+      return logs.isEmpty ? null : reusableDay != null;
     });
+    if (reusedAdvice != null) {
+      await _reloadAfterWrite(id, day, reusedAdvice: reusedAdvice);
+    }
+  }
+
+  Future<void> _reloadAfterWrite(
+    int owner,
+    String day, {
+    String? before,
+    bool reusedAdvice = false,
+  }) async {
     await reload();
+    if (!_disposed &&
+        profile?.id == owner &&
+        date == day &&
+        (before == null || _signature != before)) {
+      _cancelStyleTimer();
+      unawaited(_autoAdvice(force: !reusedAdvice));
+    }
   }
 
   Future<void> edit(RowData original, RowData changes) async {
+    final before = _signature, owner = profile!.id;
     final table = logTable(original['category'] as String);
     await store.db.update(
       table,
@@ -745,11 +727,15 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       where: 'id=? AND profile_id=?',
       whereArgs: [original['id'], profile!.id],
     );
-    await reload();
+    await _reloadAfterWrite(
+      owner,
+      original['logical_date'] as String,
+      before: before,
+    );
   }
 
   Future<void> remove(RowData row) async {
-    final owner = profile!.id;
+    final owner = profile!.id, before = _signature;
     await store.db.transaction((tx) async {
       await tx.delete(
         logTable(row['category'] as String),
@@ -764,7 +750,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
     });
-    await reload();
+    await _reloadAfterWrite(
+      owner,
+      row['logical_date'] as String,
+      before: before,
+    );
   }
 
   RowData snapshot() => {

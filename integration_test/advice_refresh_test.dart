@@ -20,7 +20,7 @@ import 'package:pure_deficit/theme.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets('页面返回、风格冷却、手动节流及记账复用的实际 HTTP 与 SQLite 请求计数', (t) async {
+  testWidgets('页面返回、防抖、手动节流与草稿的实际 HTTP 和 SQLite 请求计数', (t) async {
     FlutterSecureStorage.setMockInitialValues({});
     final filename = 'qa-advice-${DateTime.now().microsecondsSinceEpoch}.db';
     final store = await LocalDb.open(filename: filename);
@@ -146,24 +146,22 @@ void main() {
       await t.pumpAndSettle();
     }
     await counts(1);
-    now = now.add(const Duration(minutes: 19, seconds: 59));
-    for (final style in [Style.fire, Style.calm, Style.light, Style.calm]) {
-      await t.tap(find.text(style.label));
-      for (var i = 0; l.style != style && i < 100; ++i) {
+    Future<void> settled() async {
+      for (var i = 0; l.adviceBusy && i < 200; i++) {
         await t.pump(const Duration(milliseconds: 30));
       }
-      expect(l.style, style);
-      expect(l.visibleAdvice, '风格建议 1');
+      expect(l.adviceBusy, isFalse);
     }
-    await counts(1);
-    now = now.add(const Duration(seconds: 1));
+
     await l.setStyle(Style.fire);
+    await l.setStyle(Style.calm);
+    await l.setStyle(Style.light);
+    await counts(1);
+    await l.setStyle(Style.fire);
+    await settled();
     expect(l.visibleAdvice, '风格建议 2');
     await l.setStyle(Style.light);
     expect(l.visibleAdvice, '风格建议 1');
-    now = now.add(const Duration(minutes: 20));
-    await l.checkDate(); // Same data even after 20 minutes.
-    await counts(2);
     await l.add(
       [
         {'name': '米饭', 'kcal': 100},
@@ -172,12 +170,7 @@ void main() {
       '',
       false,
     );
-    await t.tap(find.byTooltip('设置'));
-    await t.pumpAndSettle();
-    await t.pageBack();
-    await t.pumpAndSettle();
-    // An eligible foreground check still cannot run on a route return.
-    await counts(2);
+    await settled();
     await l.checkDate();
     await counts(3);
     final refreshButton = find.byTooltip('刷新建议');
@@ -201,6 +194,7 @@ void main() {
         mode: 'log',
         noteText: '一个鸡蛋',
         selectedMealType: '早餐',
+        adviceContext: l.draftAdviceContext,
         result: estimate,
         items: estimate.items,
       );
@@ -224,18 +218,15 @@ void main() {
     slowReply = null;
     expect(l.visibleAdvice, latest);
     final day = (await store.db.query('days', where: 'profile_id=1')).single;
+    final saved = DailyAdvice.fromRow(day);
     expect(
-      day['lastAdviceDataSignature'],
-      adviceDataSignature(l.entries, l.profile!, l.kg),
+      saved.textFor(
+        l.style,
+        adviceDataSignature(l.entries, l.profile!, l.kg),
+        getTimeSlot(now),
+      ),
+      latest,
     );
-    expect(jsonDecode(day['lastAdviceDataSignature'] as String).take(3), [
-      240,
-      0,
-      3,
-    ]);
-    expect(day['lastAutoRefreshAt'], now.millisecondsSinceEpoch);
-    expect(jsonDecode(day['adviceByStyleJson'] as String)['light'], latest);
-    now = now.add(const Duration(minutes: 20));
     await l.checkDate();
     await counts(6, log: 2);
     final restarted = Ledger(store, now: () => now);
@@ -258,8 +249,8 @@ void main() {
     await l.refreshAdviceManually();
     now = now.add(const Duration(minutes: 1));
     await l.checkDate();
-    expect(l.visibleAdvice, isEmpty);
-    await counts(8, log: 2);
+    expect(l.visibleAdvice, isNotEmpty);
+    await counts(9, log: 2);
     now = now.add(const Duration(minutes: 19));
     await l.checkDate();
     expect(l.visibleAdvice, isNotEmpty);

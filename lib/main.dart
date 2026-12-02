@@ -120,9 +120,8 @@ class _LandingState extends State<Landing> {
       refresh: refresh,
       details: (m) => showDetails(context, m),
       styleChanged: (style) async {
-        if (style != l.style) {
-          HapticFeedback.lightImpact();
-        }
+        if (style == l.style) return;
+        HapticFeedback.lightImpact();
         await l.setStyle(style);
       },
       openEntry:
@@ -133,8 +132,12 @@ class _LandingState extends State<Landing> {
                 photo: photo,
                 category: category,
               ),
-      advice: l.visibleAdvice.isEmpty ? localAdvice(l) : l.visibleAdvice,
-      busy: l.adviceBusy,
+      advice: l.visibleAdvice.isNotEmpty
+          ? l.visibleAdvice
+          : l.adviceBusy
+          ? '正在根据当前账本更新「${l.style.label}」建议…'
+          : localAdvice(l),
+      busy: l.adviceRequestInFlight,
     );
   }
 }

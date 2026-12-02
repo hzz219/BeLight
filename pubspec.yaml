@@ -1,7 +1,7 @@
 name: pure_deficit
 description: 轻缺口，本地饮食、运动与体重记录。
 publish_to: none
-version: 2.1.1+6
+version: 2.1.2+7
 environment:
   sdk: ^3.8.1
 dependencies:
@@ -23,6 +23,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  sqflite_common_ffi: 2.3.6
 flutter:
   uses-material-design: true
   fonts:

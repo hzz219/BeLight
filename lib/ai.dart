@@ -133,7 +133,7 @@ class AiService {
       store,
       mode,
       snapshot,
-      Estimate.parse,
+      (data) => Estimate.parse(data, logging: mode == 'log'),
       note: note,
       photo: photo,
     );
@@ -199,6 +199,8 @@ class AiService {
               '今日动态预算已计入运动消耗，最低为零。剩余可摄入 = 今日动态预算 − 累计已摄入。正数表示还可吃多少，负数表示已超出多少。'
               '记录饮食会减少剩余额度，记录运动消耗会增加剩余额度。不要建议用运动消耗剩余额度，也无需凑满额度。'
               '今日风格只是偏好，不能算作已完成运动。快照只含已入账记录。'
+              '按今日风格分别给出策略：不运动侧重日常均衡用餐；轻量运动兼顾规律用餐和轻活动；超级运动可结合实际训练安排补水和训练前后用餐。'
+              '只建议当前时段接下来可做的事，已经记录的餐次可回顾。log 模式的下一餐建议须按快照加上本次估算后的额度生成。'
               '按用户实际摄入份量或运动估算，不虚构未提供的食物或运动。图片无备注默认全吃。结合当前时间推断餐次。咨询仅估算。不要鼓励跳餐、过度限制或补偿运动。';
     final input = mode == 'test'
         ? '测试连接'
@@ -365,7 +367,7 @@ class Estimate {
     this.reason,
     this.advice,
   );
-  factory Estimate.parse(Map<String, dynamic> data) {
+  factory Estimate.parse(Map<String, dynamic> data, {bool logging = false}) {
     final raw = data['items'];
     if (raw is! List || raw.isEmpty) {
       throw const FormatException('未识别到食物或运动，请补充描述');
@@ -410,7 +412,9 @@ class Estimate {
       data['warning'] == true,
       ['推荐', '谨慎', '不建议'].contains(rating) ? rating : '谨慎',
       str('reason'),
-      str('next_meal_advice').isEmpty ? str('advice') : str('next_meal_advice'),
+      logging || str('next_meal_advice').isNotEmpty
+          ? str('next_meal_advice')
+          : str('advice'),
     );
   }
 }

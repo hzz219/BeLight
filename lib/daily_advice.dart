@@ -2,7 +2,12 @@ import 'dart:convert';
 import 'domain.dart';
 import 'theme.dart';
 
-enum AdviceTrigger { profile, style, clock, manual, planChange }
+String getTimeSlot(DateTime now) => switch (now.toLocal().hour) {
+  >= 4 && < 11 => 'morning',
+  >= 11 && < 16 => 'noon',
+  >= 16 && < 21 => 'evening',
+  _ => 'night',
+};
 
 List<Object> _planFields(Plan plan, double weight) => [
   plan.budget(weight),
@@ -29,33 +34,41 @@ String adviceDataSignature(List<RowData> entries, Plan plan, double weight) {
     sumCalories(exercise),
     mealCount,
     ..._planFields(plan, weight),
+    entries.length,
   ]);
 }
 
-final _oldSignature = RegExp(r'^([0-9]+)\|([0-9]+)\|([0-9]+)$');
+class CachedAdvice {
+  final String adviceText, dataSignature, timeSlot;
+  const CachedAdvice(this.adviceText, this.dataSignature, this.timeSlot);
 
-String? upgradeAdviceSignature(String? stored, Plan plan, double weight) {
-  if (stored == null) return null;
-  final match = _oldSignature.firstMatch(stored);
-  if (match == null) return stored;
-  final counts = [for (var i = 1; i <= 3; i++) int.tryParse(match[i]!)];
-  if (counts.contains(null)) return stored;
-  // Preserve the last advised totals, even if the ledger has changed since.
-  return jsonEncode([...counts, ..._planFields(plan, weight)]);
+  static CachedAdvice? parse(Object? value) {
+    if (value case {
+      'adviceText': String text,
+      'dataSignature': String signature,
+      'timeSlot': String slot,
+    } when const {'morning', 'noon', 'evening', 'night'}.contains(slot)) {
+      return CachedAdvice(text, signature, slot);
+    }
+    return null;
+  }
+
+  bool valid(String data, String slot) =>
+      adviceText.trim().isNotEmpty && dataSignature == data && timeSlot == slot;
+
+  RowData toJson() => {
+    'adviceText': adviceText,
+    'dataSignature': dataSignature,
+    'timeSlot': timeSlot,
+  };
 }
 
 class DailyAdvice {
-  static const cooldown = Duration(minutes: 20);
-  final Map<String, String> byStyle;
-  final int? lastRefresh;
-  final String? signature;
+  final Map<Style, CachedAdvice> byStyle;
   final int planRevision;
   final bool planPending;
-
   const DailyAdvice([
     this.byStyle = const {},
-    this.lastRefresh,
-    this.signature,
     this.planRevision = 0,
     this.planPending = false,
   ]);
@@ -63,49 +76,28 @@ class DailyAdvice {
   factory DailyAdvice.fromRow(RowData row) {
     final decoded =
         jsonDecode(row['adviceByStyleJson'] as String? ?? '{}') as Map;
+    // Legacy text-only caches have no provable slot or per-style signature.
     return DailyAdvice(
       {
-        for (final entry in decoded.entries)
-          if (Style.values.any((s) => s.name == entry.key) &&
-              entry.value is String &&
-              (entry.value as String).trim().isNotEmpty)
-            entry.key as String: entry.value as String,
+        for (final style in Style.values)
+          if (CachedAdvice.parse(decoded[style.name]) case final cached?)
+            style: cached,
       },
-      row['lastAutoRefreshAt'] as int?,
-      row['lastAdviceDataSignature'] as String?,
       row['planAdviceRevision'] as int? ?? 0,
       row['planAdvicePending'] == 1,
     );
   }
 
-  bool allows(AdviceTrigger trigger, Style style, String data, DateTime now) {
-    if (planPending) {
-      return trigger == AdviceTrigger.planChange ||
-          trigger == AdviceTrigger.manual;
-    }
-    if (trigger != AdviceTrigger.manual &&
-        lastRefresh != null &&
-        now.millisecondsSinceEpoch - lastRefresh! < cooldown.inMilliseconds) {
-      return false;
-    }
-    return switch (trigger) {
-      AdviceTrigger.profile => byStyle.isEmpty,
-      AdviceTrigger.style => !byStyle.containsKey(style.name),
-      AdviceTrigger.clock => byStyle.isEmpty || data != signature,
-      AdviceTrigger.manual => true,
-      AdviceTrigger.planChange => false,
-    };
+  String textFor(Style style, String data, String slot) {
+    final cached = byStyle[style];
+    return cached != null && cached.valid(data, slot) ? cached.adviceText : '';
   }
 
-  RowData updated(Style style, String text, String data, DateTime now) {
-    // Put the newest entry last so an uncached style has a fallback on restart.
-    final cache = Map.of(byStyle)..remove(style.name);
-    cache[style.name] = text;
-    return {
-      'adviceByStyleJson': jsonEncode(cache),
-      'lastAutoRefreshAt': now.millisecondsSinceEpoch,
-      'lastAdviceDataSignature': data,
-      'planAdvicePending': 0,
-    };
-  }
+  RowData updated(Style style, CachedAdvice advice) => {
+    'adviceByStyleJson': jsonEncode({
+      for (final entry in byStyle.entries) entry.key.name: entry.value.toJson(),
+      style.name: advice.toJson(),
+    }),
+    'planAdvicePending': 0,
+  };
 }

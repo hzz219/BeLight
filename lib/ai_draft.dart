@@ -9,7 +9,7 @@ class PendingAiDraft {
   final int owner;
   final DateTime createdAt;
   final String mode, noteText, selectedMealType;
-  final String? imagePath, advicePlan;
+  final String? imagePath, adviceContext;
   final Estimate result;
   final List<RowData> items;
   PendingAiDraft({
@@ -19,12 +19,27 @@ class PendingAiDraft {
     required this.noteText,
     required this.selectedMealType,
     this.imagePath,
-    this.advicePlan,
+    this.adviceContext,
     required this.result,
     required List<RowData> items,
   }) : items = List.unmodifiable(
          items.map((r) => Map<String, Object?>.unmodifiable(r)),
        );
+
+  bool get canReuseAdvice {
+    if (mode != 'log' ||
+        result.advice.trim().isEmpty ||
+        selectedMealType != result.category ||
+        items.length != result.items.length) {
+      return false;
+    }
+    for (var i = 0; i < items.length; i++) {
+      for (final field in ['name', 'kcal', 'duration_minutes']) {
+        if (items[i][field] != result.items[i][field]) return false;
+      }
+    }
+    return true;
+  }
 
   int get totalKcal => sumCalories(items);
   String get id => '$owner-${createdAt.microsecondsSinceEpoch}';
@@ -41,7 +56,9 @@ class PendingAiDraft {
     'aiComment': result.comment,
     'warning': result.warning,
     'nextMealAdvice': result.advice,
-    if (advicePlan != null) 'advicePlan': advicePlan,
+    if (adviceContext != null) 'adviceContext': adviceContext,
+    'originalItems': result.items,
+    'originalCategory': result.category,
     'consultResult': {'rating': result.rating, 'reason': result.reason},
   };
   factory PendingAiDraft.decode(String raw) {
@@ -65,11 +82,14 @@ class PendingAiDraft {
       noteText: d['noteText'] as String,
       selectedMealType: category,
       imagePath: d['imagePath'] as String?,
-      advicePlan: d['advicePlan'] as String?,
+      adviceContext: d['adviceContext'] as String?,
       items: items,
       result: Estimate(
-        items,
-        category,
+        (d['originalItems'] as List?)
+                ?.map((r) => RowData.from(r as Map))
+                .toList() ??
+            items,
+        d['originalCategory'] as String? ?? category,
         d['aiComment'] as String,
         d['warning'] as bool,
         consult['rating'] as String,

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'ai_draft.dart';
-import 'daily_advice.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'dart:typed_data';
 import 'dart:convert';
@@ -351,7 +350,7 @@ class _EntrySheetState extends State<EntrySheet> {
       {...row},
   ];
   late Estimate? estimate = widget.restored?.result;
-  late String? advicePlan = widget.restored?.advicePlan;
+  late String? adviceContext = widget.restored?.adviceContext;
   late Uint8List? photo = widget.photo;
   late String? imagePath = widget.initialImagePath;
   bool get ownsStagedImage => imagePath != null && estimate == null;
@@ -371,7 +370,7 @@ class _EntrySheetState extends State<EntrySheet> {
     selectedMealType: category,
     noteText: note.text,
     result: estimate!,
-    advicePlan: advicePlan,
+    adviceContext: adviceContext,
     imagePath: imagePath,
     items: items,
   );
@@ -396,7 +395,7 @@ class _EntrySheetState extends State<EntrySheet> {
     if (!mounted) return;
     setState(() {
       estimate = null;
-      advicePlan = null;
+      adviceContext = null;
       items = [];
       imagePath = null;
       photo = null;
@@ -502,7 +501,7 @@ class _EntrySheetState extends State<EntrySheet> {
     );
     unawaited(nav.push(blocker));
     try {
-      final requestedPlan = advicePlanKey(l.profile!, l.kg);
+      final requestedContext = l.draftAdviceContext;
       final result = await l.estimate(
         consulting ? 'consult' : 'log',
         '${note.text}\n当前选择：$category',
@@ -511,7 +510,7 @@ class _EntrySheetState extends State<EntrySheet> {
       if (!mounted) return;
       setState(() {
         estimate = result;
-        advicePlan = requestedPlan;
+        adviceContext = consulting ? null : requestedContext;
         items = [
           for (final row in result.items) {...row, 'ai': true},
         ];

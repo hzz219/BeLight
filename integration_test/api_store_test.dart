@@ -149,7 +149,7 @@ void main() {
     }
     await store.importJson(currentBackup);
     expect(await store.exportJson(), currentBackup);
-    expect(jsonDecode(currentBackup)['version'], 4);
+    expect(jsonDecode(currentBackup)['version'], LocalDb.version);
     for (final (field, invalid) in [
       ('planAdviceRevision', -1),
       ('planAdviceRevision', 1.5),
@@ -242,7 +242,7 @@ void main() {
         await store.db.close();
         await deleteDatabase(file);
       });
-      expect(await store.db.getVersion(), 4);
+      expect(await store.db.getVersion(), LocalDb.version);
       await LocalDb.upgrade(store.db, 3, 4);
       final migrated = {
         ...oldDay,

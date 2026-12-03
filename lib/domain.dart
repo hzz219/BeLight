@@ -34,7 +34,8 @@ class MealLog {
       };
 }
 
-const meals = ['早餐', '午餐', '晚餐', '加餐'];
+const regularMeals = ['早餐', '午餐', '晚餐', '加餐'];
+const meals = [...regularMeals, '零食'];
 const categories = [...meals, '运动'];
 final _dateFormat = DateFormat('yyyy-MM-dd', 'en_US');
 

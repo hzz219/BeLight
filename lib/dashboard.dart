@@ -806,15 +806,17 @@ class _Records extends StatelessWidget {
   const _Records(this.l, this.details, this.open);
   @override
   Widget build(BuildContext context) {
-    final exercise = l.forMeal('运动'), c = Theme.of(context).colorScheme;
+    final exercise = l.forMeal('运动'), snacks = l.forMeal('零食');
+    final c = Theme.of(context).colorScheme;
+    final snackCount = snacks.map((row) => row['created']).toSet().length;
     final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
     return SlideDeck(
       name: '今日记录',
-      height: (218 + (exercise.isEmpty ? 0 : 40)) * scale,
+      height: (286 + (exercise.isEmpty ? 0 : 40)) * scale,
       pages: [
         Column(
           children: [
-            for (final pair in [meals.take(2), meals.skip(2)])
+            for (final pair in [regularMeals.take(2), regularMeals.skip(2)])
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -829,6 +831,32 @@ class _Records extends StatelessWidget {
                   ),
                 ),
               ),
+            Material(
+              color: c.secondaryContainer,
+              borderRadius: BorderRadius.circular(20),
+              child: ListTile(
+                contentPadding: const EdgeInsets.only(left: 14, right: 6),
+                leading: Icon(
+                  Icons.cookie_outlined,
+                  color: c.onSecondaryContainer,
+                ),
+                title: label('零食', size: 15, bold: true),
+                subtitle: Text(
+                  snacks.isEmpty
+                      ? '今天还没有记录'
+                      : '$snackCount 次 · ${sumCalories(snacks)} kcal',
+                ),
+                onTap: snacks.isEmpty
+                    ? () => open(category: '零食')
+                    : () => details('零食'),
+                trailing: IconButton(
+                  tooltip: '添加零食',
+                  icon: const Icon(Icons.add_circle_outline),
+                  onPressed: () => open(category: '零食'),
+                ),
+              ),
+            ),
+            if (exercise.isNotEmpty) const SizedBox(height: 6),
             if (exercise.isNotEmpty)
               InkWell(
                 onTap: () => details('运动'),

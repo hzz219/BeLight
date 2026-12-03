@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        AppUpdates(this).register(messenger)
         val drafts = getSharedPreferences("ai_drafts", MODE_PRIVATE)
         MethodChannel(messenger, "pure_deficit/ai_drafts",
             io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())

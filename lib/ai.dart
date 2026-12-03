@@ -188,9 +188,9 @@ class AiService {
     final schema = switch (mode) {
       'refresh_advice' => '{"advice":"结合剩余可摄入额度和饮食限制给出两三句建议。如提及活动，单独说明。"}',
       'log' =>
-        '{"items":[{"name":"食物名称与份量或运动名称","kcal":整数,"duration_minutes":运动分钟数或null}],"category":"早餐/午餐/晚餐/加餐/运动","comment":"15字内简评","warning":布尔值,"next_meal_advice":"结合本次入账与今日风格给出下一餐建议"}',
+        '{"items":[{"name":"食物名称与份量或运动名称","kcal":整数,"duration_minutes":运动分钟数或null}],"category":"早餐/午餐/晚餐/加餐/零食/运动","comment":"15字内简评","warning":布尔值,"next_meal_advice":"结合本次入账与今日风格给出下一餐建议"}',
       _ =>
-        '{"items":[{"name":"食物名称与份量或运动名称","kcal":整数,"duration_minutes":运动分钟数或null}],"category":"早餐/午餐/晚餐/加餐/运动","comment":"15字内简评","warning":布尔值,"rating":"推荐/谨慎/不建议","reason":"原因","advice":"简短建议"}',
+        '{"items":[{"name":"食物名称与份量或运动名称","kcal":整数,"duration_minutes":运动分钟数或null}],"category":"早餐/午餐/晚餐/加餐/零食/运动","comment":"15字内简评","warning":布尔值,"rating":"推荐/谨慎/不建议","reason":"原因","advice":"简短建议"}',
     };
     final instruction = mode == 'test'
         ? '只回复 JSON 对象 {"ok":true}。'
@@ -398,7 +398,7 @@ class Estimate {
       'breakfast': '早餐',
       'lunch': '午餐',
       'dinner': '晚餐',
-      'snack': '加餐',
+      'snack': '零食',
       'exercise': '运动',
     };
     final suggested = [

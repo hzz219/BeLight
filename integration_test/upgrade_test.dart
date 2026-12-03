@@ -141,6 +141,22 @@ void main() {
       expect((await foods('香煎鲈鱼')).single['source'], 'ai_promoted');
       expect(await foods('手动菜'), isEmpty);
       await l.rememberBoard(1);
+      await l.add(
+        [
+          {'name': '坚果', 'kcal': 80},
+        ],
+        '零食',
+        '',
+        false,
+      );
+      await l.add(
+        [
+          {'name': '酸奶', 'kcal': 90},
+        ],
+        '零食',
+        '',
+        false,
+      );
       final backup = await store.exportJson();
       await store.importJson(jsonEncode(v1));
       await l.reload();
@@ -149,7 +165,8 @@ void main() {
       expect(l.forMeal('运动').first['duration_minutes'], 35);
       await store.importJson(backup);
       await l.reload();
-      expect(l.eaten, 839);
+      expect(l.eaten, 1009);
+      expect(l.forMeal('零食').map((r) => r['name']), ['坚果', '酸奶']);
       expect(l.boardPage, 1);
       expect((await foods('香煎鲈鱼')).single['kcal_per_unit'], 135.0);
       final bad = jsonDecode(backup);

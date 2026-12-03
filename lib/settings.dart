@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'about.dart';
 import 'ai.dart';
 import 'api_provider_form.dart';
 import 'api_stats_screen.dart';
@@ -168,7 +169,19 @@ class _SettingsPageState extends State<SettingsPage> {
     final ledger = context.watch<Ledger>();
     final theme = Theme.of(context), colors = theme.colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
+      appBar: AppBar(
+        title: const Text('设置'),
+        actions: [
+          TextButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AboutPage()),
+            ),
+            icon: const Icon(Icons.info_outline),
+            label: const Text('关于'),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

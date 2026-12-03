@@ -927,7 +927,17 @@ Future<void> showDetails(
                 for (final r in rows)
                   ListTile(
                     title: Text(r['name'] as String),
-                    subtitle: Text('${r['kcal']} kcal'),
+                    subtitle: Text(
+                      [
+                        if (meal == '零食')
+                          if (DateTime.tryParse('${r['created']}')
+                              case final DateTime time)
+                            TimeOfDay.fromDateTime(
+                              time.toLocal(),
+                            ).format(context),
+                        '${r['kcal']} kcal',
+                      ].join(' · '),
+                    ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [

@@ -12,7 +12,11 @@ class LocalDb {
   final Database db;
   late final apis = ApiStore(db);
   LocalDb(this.db);
-  static const version = 4;
+  static const version = 5;
+  static const _logFields =
+      'id,profile_id,logical_date,category,name,kcal,comment,warning,created';
+  static const _entriesView =
+      'CREATE VIEW entries AS SELECT $_logFields,NULL AS duration_minutes FROM meal_logs UNION ALL SELECT $_logFields,duration_minutes FROM exercise_logs';
   static const legacyTables = [
     'profiles',
     'days',
@@ -38,10 +42,8 @@ class LocalDb {
     await tx.execute(
       'ALTER TABLE exercise_logs ADD COLUMN duration_minutes INTEGER CHECK(duration_minutes>0)',
     );
-    const fields =
-        'id,profile_id,logical_date,category,name,kcal,comment,warning,created';
     await tx.execute(
-      "INSERT INTO exercise_logs ($fields) SELECT $fields FROM meal_logs WHERE category='运动'",
+      "INSERT INTO exercise_logs ($_logFields) SELECT $_logFields FROM meal_logs WHERE category='运动'",
     );
     final old = await tx.query('exercise_logs', columns: ['id', 'name']);
     for (final row in old) {
@@ -59,9 +61,7 @@ class LocalDb {
     await tx.execute(
       'CREATE INDEX exercise_by_day ON exercise_logs(profile_id,logical_date)',
     );
-    await tx.execute(
-      'CREATE VIEW entries AS SELECT $fields,NULL AS duration_minutes FROM meal_logs UNION ALL SELECT $fields,duration_minutes FROM exercise_logs',
-    );
+    await tx.execute(_entriesView);
   }
 
   static Future<void> upgrade(
@@ -106,6 +106,28 @@ class LocalDb {
         }
       }
       if (needsAdviceCache) await ApiStore.createTables(db);
+    }
+    if (oldVersion < 5 && newVersion >= 5) {
+      // SQLite requires rebuilding the table to extend a CHECK constraint.
+      await db.execute('''CREATE TABLE meal_logs_new(
+        id INTEGER PRIMARY KEY,
+        profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        logical_date TEXT NOT NULL,
+        category TEXT NOT NULL CHECK(category IN ('早餐','午餐','晚餐','加餐','零食')),
+        name TEXT NOT NULL CHECK(length(trim(name))>0),
+        kcal INTEGER NOT NULL CHECK(typeof(kcal)='integer' AND kcal>=0),
+        comment TEXT NOT NULL, warning INTEGER NOT NULL CHECK(warning IN (0,1)),
+        created TEXT NOT NULL)''');
+      await db.execute(
+        'INSERT INTO meal_logs_new ($_logFields) SELECT $_logFields FROM meal_logs',
+      );
+      await db.execute('DROP VIEW entries');
+      await db.execute('DROP TABLE meal_logs');
+      await db.execute('ALTER TABLE meal_logs_new RENAME TO meal_logs');
+      await db.execute(
+        'CREATE INDEX entries_by_day ON meal_logs(profile_id,logical_date)',
+      );
+      await db.execute(_entriesView);
     }
   }
 

@@ -219,6 +219,26 @@ void main() {
     expect(sumCalories(ledger.forMeal('早餐')), 200);
     expect((await latest('晚餐'))!.totalKcal, 410);
 
+    final intakeBeforeSnacks = ledger.eaten;
+    for (var i = 0; i < 2; i++) {
+      now = now.add(const Duration(minutes: 1));
+      await tap(find.byTooltip('添加零食'));
+      await t.enterText(find.byType(TextField).hitTestable(), '水煮蛋');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pumpAndSettle();
+      await tap(find.byTooltip('增加水煮蛋'));
+      await press('直接入账');
+      await waitForCommit();
+    }
+    final snacks = ledger.forMeal('零食');
+    expect(snacks, hasLength(2));
+    final snackKcal = sumCalories(snacks);
+    expect(ledger.eaten, intakeBeforeSnacks + snackKcal);
+    await press('2 次 · $snackKcal kcal');
+    expect(find.text('零食明细'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+
     await tap(find.byTooltip('历史日历'));
     expect(find.text('快走 · 30 分钟'), findsNothing);
     expect(find.text('450 kcal'), findsNothing);
@@ -234,6 +254,7 @@ void main() {
     expect(find.text('米饭'), findsNothing);
     await tap(find.byTooltip('按日期查看'));
     await press('确定');
+    expect(find.text('零食'), findsOneWidget);
     expect(find.text('450 kcal'), findsOneWidget);
     expect(find.text('番茄'), findsOneWidget);
     await press('体重变化');

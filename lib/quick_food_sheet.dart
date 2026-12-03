@@ -594,9 +594,7 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
                                                 onPressed: () =>
                                                     setState(() => meal = m),
                                                 child: Text(
-                                                  m == '加餐'
-                                                      ? m
-                                                      : m.substring(0, 1),
+                                                  m,
                                                   style: const TextStyle(
                                                     fontSize: 11,
                                                   ),

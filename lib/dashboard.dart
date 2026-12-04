@@ -637,12 +637,8 @@ class _Meal extends StatelessWidget {
         items.any((i) => i['warning'] == 1) ||
         sumCalories(items) > l.todayBudget;
     const muted = Color(0xff414752);
-    final comment =
-        items
-                .where((e) => (e['comment'] as String).isNotEmpty)
-                .lastOrNull?['comment']
-            as String? ??
-        '已记入今日饮食';
+    final latest = latestMealComment(items);
+    final comment = latest.isEmpty ? '已记入今日饮食' : latest;
     final fill = empty
         ? const Color(0xfff0f4f8)
         : warning
@@ -825,7 +821,15 @@ class _Records extends StatelessWidget {
                     children: [
                       for (final m in pair) ...[
                         if (m != pair.first) const SizedBox(width: 8),
-                        Expanded(child: _Meal(m, l, () => open(category: m))),
+                        Expanded(
+                          child: _Meal(
+                            m,
+                            l,
+                            () => l.forMeal(m).isEmpty
+                                ? open(category: m)
+                                : details(m),
+                          ),
+                        ),
                       ],
                     ],
                   ),

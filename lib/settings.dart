@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'about.dart';
+import 'services/update_service.dart';
 import 'ai.dart';
 import 'api_provider_form.dart';
 import 'api_stats_screen.dart';
@@ -178,7 +179,20 @@ class _SettingsPageState extends State<SettingsPage> {
               MaterialPageRoute(builder: (_) => const AboutPage()),
             ),
             icon: const Icon(Icons.info_outline),
-            label: const Text('关于'),
+            label: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('关于'),
+                if (context.watch<UpdateService?>()?.unread == true) ...[
+                  const SizedBox(width: 5),
+                  const Badge(
+                    smallSize: 8,
+                    backgroundColor: Colors.red,
+                    label: null,
+                  ),
+                ],
+              ],
+            ),
           ),
         ],
       ),

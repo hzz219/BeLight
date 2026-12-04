@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,7 +21,11 @@ class TestLedger extends Ledger {
   int requests = 0;
   Completer<Estimate>? waiting;
   @override
-  Future<Estimate> estimate(String mode, String note, Uint8List? photo) async {
+  Future<Estimate> estimate(
+    String mode,
+    String note,
+    List<String> imagePaths,
+  ) async {
     requests++;
     if (waiting != null) return waiting!.future;
     return reply;
@@ -69,18 +72,21 @@ void main() {
     addTearDown(() async {
       final draft = (await DraftStorage.load())[owner];
       await DraftStorage.write(owner, null);
-      await DraftStorage.release(draft?.imagePath);
+      await Future.wait(
+        (draft?.imagePaths ?? <String>[]).map(DraftStorage.release),
+      );
       ledger.dispose();
       restarted?.dispose();
       await store.db.close();
       await deleteDatabase(p.join(await getDatabasesPath(), filename));
     });
 
-    Future<void> mount(TestLedger l, {Uint8List? photo}) async {
+    Future<void> mount(TestLedger l, {List<XFile> photos = const []}) async {
       await t.pumpWidget(
         ChangeNotifierProvider<Ledger>.value(
           value: l,
           child: MaterialApp(
+            theme: l.style.theme,
             home: Scaffold(
               body: Builder(
                 builder: (c) => Column(
@@ -91,7 +97,7 @@ void main() {
                     ),
                     TextButton(
                       onPressed: () =>
-                          openComposer(c, consult: true, recovered: photo),
+                          openComposer(c, consult: true, recovered: photos),
                       child: const Text('咨询照片'),
                     ),
                     TextButton(
@@ -142,21 +148,21 @@ void main() {
     await tap('450 kcal ✎');
     await t.enterText(find.byType(TextFormField).last, '321');
     await tap('保存');
-    await tap('早餐');
+    expect(find.widgetWithText(ChoiceChip, '早餐'), findsNothing);
     await t.tapAt(const Offset(4, 4));
     await t.pumpAndSettle();
     expect(find.text('已自动暂存为草稿，随时可继续'), findsOneWidget);
     expect(ledger.pendingDraft!.totalKcal, 321);
     await tap('继续');
     expect(find.text('合计 321 kcal'), findsOneWidget);
-    expect(ledger.pendingDraft!.selectedMealType, '早餐');
+    expect(ledger.pendingDraft!.selectedMealType, '午餐');
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await tap('继续');
     final draft = ledger.pendingDraft!;
     await tap('确认入账');
     expect(ledger.eaten, 321);
-    expect(ledger.forMeal('早餐').length, 1);
+    expect(ledger.forMeal('午餐').length, 1);
     expect(ledger.pendingDraft, isNull);
     expect((await DraftStorage.load())[owner], isNull);
     await ledger.confirmDraft(
@@ -173,18 +179,37 @@ void main() {
       ),
     );
     final jpeg = await PhotoService.compress(XFile(pickerFile.path));
-    await pickerFile.delete();
-    await mount(ledger, photo: jpeg);
+    await mount(
+      ledger,
+      photos: [XFile(pickerFile.path), XFile(pickerFile.path)],
+    );
     await tap('咨询照片');
+    for (
+      var i = 0;
+      i < 120 && find.byTooltip('删除第2张图片').evaluate().isEmpty;
+      i++
+    ) {
+      await t.pump(const Duration(milliseconds: 60));
+    }
+    await t.pumpAndSettle();
+    expect(find.byTooltip('删除第2张图片'), findsOneWidget);
     await t.enterText(find.byType(TextField), '只吃了一半');
     FocusManager.instance.primaryFocus?.unfocus();
     await t.pumpAndSettle();
     await tap('开始 AI 分析');
     await ledger.draftSaved;
-    final image = File(ledger.pendingDraft!.imagePath!);
-    expect(await image.readAsBytes(), jpeg);
+    await pickerFile.delete();
+    final paths = ledger.pendingDraft!.imagePaths;
+    expect(paths.toSet(), hasLength(2));
+    for (final path in paths) {
+      expect(await File(path).readAsBytes(), jpeg);
+    }
+    final old = ledger.pendingDraft!.toJson()
+      ..remove('imagePaths')
+      ..['imagePath'] = paths.first;
+    expect(PendingAiDraft.decode(jsonEncode(old)).imagePaths, [paths.first]);
     await t.dragFrom(
-      t.getTopLeft(find.byType(BottomSheet)) + const Offset(100, 15),
+      t.getTopCenter(find.byType(BottomSheet)) + const Offset(0, 15),
       const Offset(0, 650),
     );
     await t.pumpAndSettle();
@@ -196,7 +221,8 @@ void main() {
     await mount(next);
     await tap('继续');
     expect(next.pendingDraft!.noteText, '只吃了一半');
-    expect(find.byType(Image), findsOneWidget);
+    expect(next.pendingDraft!.imagePaths, paths);
+    expect(find.byType(Image), findsNWidgets(2));
     expect(find.textContaining('份量适中'), findsOneWidget);
     expect(next.requests, 0);
     await tap('还是决定吃 / 做了 → 转为记录');
@@ -204,7 +230,9 @@ void main() {
     await tap('确认入账');
     expect(next.requests, 0);
     expect(next.eaten, 771);
-    expect(await image.exists(), false);
+    for (final path in paths) {
+      expect(await File(path).exists(), false);
+    }
     expect((await DraftStorage.load())[owner], isNull);
   });
 }

@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pure_deficit/ai.dart';
 import 'package:pure_deficit/database.dart';
@@ -116,23 +115,32 @@ void main() {
       'advice': '旧版字段',
     };
     includeUsage = false;
+    final dir = await Directory.systemTemp.createTemp('meal-images');
+    addTearDown(() => dir.delete(recursive: true));
+    final first = await File(
+      '${dir.path}/before.jpg',
+    ).writeAsBytes([255, 216, 255, 217]);
+    final second = await File('${dir.path}/after.jpg').writeAsBytes([1, 2, 3]);
     await AiService.estimate(
       store,
       'consult',
       snapshot,
-      photo: Uint8List.fromList([255, 216, 255, 217]),
+      imagePaths: [first.path, second.path],
     );
     expect(
       bodies.first['messages'][1]['content'][1]['image_url']['url'],
       'data:image/jpeg;base64,/9j/2Q==',
     );
+    final blocks = bodies.first['messages'][1]['content'] as List;
+    expect(blocks.map((b) => b['type']), ['text', 'image_url', 'image_url']);
+    expect(blocks.last['image_url']['url'], 'data:image/jpeg;base64,AQID');
     final rows = store.db.rows;
     expect(rows.single['is_estimated'], 1);
     expect(rows.single['prompt_tokens'], greaterThan(300));
     expect(rows.single['completion_tokens'], greaterThan(0));
     final imageTokens = rows.single['prompt_tokens'] as int;
     await AiService.estimate(store, 'consult', snapshot);
-    expect(imageTokens - (rows.last['prompt_tokens'] as int), 300);
+    expect(imageTokens - (rows.last['prompt_tokens'] as int), 600);
     includeUsage = true;
     expect((await AiService.estimate(store, 'log', snapshot)).advice, '下一餐建议');
     expect(bodies.last['messages'][0]['content'], contains('next_meal_advice'));

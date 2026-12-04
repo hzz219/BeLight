@@ -63,6 +63,13 @@ int dailyTargetDeficit(double start, double target, int days) =>
 int sumCalories(Iterable<RowData> rows) =>
     rows.fold(0, (total, row) => total + (row['kcal'] as int));
 
+String latestMealComment(Iterable<RowData> items) =>
+    items
+        .map((row) => (row['comment'] as String? ?? '').trim())
+        .where((s) => s.isNotEmpty)
+        .lastOrNull ??
+    '';
+
 class Plan {
   final RowData row;
   const Plan(this.row);

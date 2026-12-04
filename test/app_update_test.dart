@@ -1,79 +1,144 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:pure_deficit/about.dart';
-import 'package:pure_deficit/services/app_update.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pure_deficit/database.dart';
+import 'package:pure_deficit/ledger.dart';
+import 'package:pure_deficit/main.dart';
+import 'package:pure_deficit/services/update_service.dart';
 
-http.Response redirect(String url) =>
-    http.Response('', 302, headers: {'location': url}, isRedirect: true);
+class EmptyStore extends Fake implements LocalDb {
+  @override
+  Future<String?> pref(String key) async => null;
+}
 
 void main() {
-  test('相同和较旧的正式版不触发下载，异常标签和缺失 APK 可以重试', () async {
-    var tag = 'v2.2.0';
-    final client = MockClient((request) async {
-      if (request.url.path.endsWith('/latest')) {
-        return redirect('$repositoryUrl/releases/tag/$tag');
-      }
-      return http.Response('', 404);
-    });
-    expect(await checkForUpdate(client, '2.2.0'), isNull);
-    expect(await checkForUpdate(client, '2.10.0'), isNull);
-    tag = 'v2.10.0';
-    await expectLater(checkForUpdate(client, '2.2.0'), throwsFormatException);
-    tag = 'v2.2.1-beta';
-    await expectLater(checkForUpdate(client, '2.2.0'), throwsFormatException);
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: '轻缺口',
+      packageName: 'com.local.pure_deficit',
+      version: '1.1.9',
+      buildNumber: '8',
+      buildSignature: '',
+    );
   });
 
-  testWidgets('关于页显示安装版本，从网络错误恢复后可下载指定版本并访问主页', (t) async {
-    const channel = MethodChannel('pure_deficit/updates');
-    final calls = <MethodCall>[];
-    final messenger = t.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      if (call.method == 'version') return {'name': '2.2.0', 'build': '8'};
-      if (call.method == 'download') return '已开始下载';
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    var offline = true;
-    final client = MockClient((request) async {
-      expect(request.method, 'HEAD');
-      expect(request.followRedirects, isFalse);
-      if (offline) throw http.ClientException('offline');
-      if (request.url.toString() == '$repositoryUrl/releases/latest') {
-        return redirect('$repositoryUrl/releases/tag/v2.10.0');
+  test('静态 JSON、GitHub 回退链接和 SemVer 优先级', () async {
+    var version = 'v1.2.0-rc.1';
+    final service = UpdateService(
+      createClient: () => MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'version': version,
+            'releaseNotes': 'notes',
+            'downloadUrl': 'https://example.org/app.apk',
+          }),
+          200,
+        ),
+      ),
+    );
+    await service.check();
+    expect(service.unread, isTrue);
+    await service.dismiss();
+    version = '1.2.0';
+    await service.check();
+    expect(service.unread, isTrue);
+    version = '1.1.9+123';
+    await service.check();
+    expect(service.available, isFalse);
+    expect(
+      AppRelease.parse({
+        'tag_name': 'v1.2.0',
+        'html_url': repositoryUrl,
+        'assets': [],
+      }).download.toString(),
+      repositoryUrl,
+    );
+  });
+
+  for (final skip in [true, false]) {
+    testWidgets(skip ? '跳过版本后重启不再提示' : '关于红点、下载及查看后跨启动消除', (t) async {
+      final opened = <Uri>[];
+      var offline = false;
+      Future<void> mount() async {
+        await t.pumpWidget(const SizedBox());
+        final updates = UpdateService(
+          open: (url) async {
+            opened.add(url);
+          },
+          createClient: () => MockClient((r) async {
+            expect(r.url.toString(), kUpdateCheckUrl);
+            if (offline) throw http.ClientException('offline');
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'tag_name': 'v1.2.0',
+                  'body': '本次更新说明',
+                  'assets': [
+                    {'browser_download_url': 'https://example.org/app.apk'},
+                  ],
+                }),
+              ),
+              200,
+            );
+          }),
+        );
+        await t.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: Ledger(EmptyStore())),
+              ChangeNotifierProvider.value(value: updates),
+            ],
+            child: const MaterialApp(home: Landing()),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      await mount();
+      expect(find.text('本次更新说明'), findsOneWidget);
+      await t.tap(find.text(skip ? '跳过本次更新' : '立即下载'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('设置与恢复备份'));
+      await t.pumpAndSettle();
+      expect(find.byType(Badge), skip ? findsNothing : findsOneWidget);
+      if (!skip) {
+        expect(opened.single.toString(), 'https://example.org/app.apk');
+        expect(t.widget<Badge>(find.byType(Badge)).smallSize, 8);
+        await t.tap(find.text('关于'));
+        await t.pumpAndSettle();
+        expect(find.text('当前版本 1.1.9（构建 8）'), findsOneWidget);
+        await t.tap(find.text('前往下载'));
+        await t.pumpAndSettle();
+        expect(opened, hasLength(2));
+        offline = true;
+        await t.tap(find.text('检查更新'));
+        await t.pumpAndSettle();
+        expect(find.textContaining('请检查网络'), findsOneWidget);
+        offline = false;
+        await t.tap(find.text('检查更新'));
+        await t.pumpAndSettle();
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.byType(Badge), findsNothing);
       }
       expect(
-        request.url.toString(),
-        '$repositoryUrl/releases/download/v2.10.0/BeLight.apk',
+        (await SharedPreferences.getInstance()).getString(
+          'dismissed_update_version',
+        ),
+        '1.2.0',
       );
-      return redirect('https://release-assets.githubusercontent.com/asset');
+      await mount();
+      expect(find.text('跳过本次更新'), findsNothing);
+      await t.tap(find.byTooltip('设置与恢复备份'));
+      await t.pumpAndSettle();
+      expect(find.byType(Badge), findsNothing);
     });
-    await t.pumpWidget(
-      MaterialApp(home: AboutPage(createClient: () => client)),
-    );
-    await t.pumpAndSettle();
-    expect(find.text('当前版本 2.2.0（构建 8）'), findsOneWidget);
-    await t.tap(find.text('检查更新'));
-    await t.pumpAndSettle();
-    expect(find.textContaining('请检查网络'), findsOneWidget);
-    offline = false;
-    await t.tap(find.text('检查更新'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('下载 v2.10.0'));
-    await t.pumpAndSettle();
-    expect(calls.last.method, 'download');
-    expect(calls.last.arguments['url'], apkUrl('v2.10.0'));
-    expect(find.text('已开始下载'), findsOneWidget);
-    await t.tap(find.text('通过浏览器下载'));
-    await t.pumpAndSettle();
-    expect(calls.last.method, 'open');
-    expect(calls.last.arguments, apkUrl('v2.10.0'));
-    await t.tap(find.text('GitHub 主页'));
-    await t.pumpAndSettle();
-    expect(calls.last.method, 'open');
-    expect(calls.last.arguments, repositoryUrl);
-  });
+  }
 }

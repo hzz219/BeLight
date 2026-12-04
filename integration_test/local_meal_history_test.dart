@@ -1,5 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:provider/provider.dart';
+import 'package:pure_deficit/entry_sheet.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -126,7 +129,18 @@ void main() {
     t.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await t.pumpWidget(PureDeficit(ledger: ledger));
+    await t.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: ledger,
+        child: MaterialApp(
+          theme: ledger.style.theme,
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: const Landing(),
+        ),
+      ),
+    );
     await t.pumpAndSettle();
     Future<void> tap(Finder finder) async {
       if (finder.hitTestable().evaluate().isEmpty) {
@@ -150,17 +164,26 @@ void main() {
       await tap(finder.last);
     }
 
-    Future<void> waitForCommit() async {
+    Future<void> waitForCommit({bool appended = false}) async {
+      final openSheet = appended
+          ? find.byType(MealDetailSheet)
+          : find.byType(BottomSheet);
       // A native SQLite transaction can still be running after the last animation frame.
       for (
         var i = 0;
-        i < 100 && find.byType(BottomSheet).evaluate().isNotEmpty;
+        i < 100 &&
+            find.byType(BottomSheet).evaluate().length > (appended ? 1 : 0);
         i++
       ) {
         await t.pump(const Duration(milliseconds: 50));
       }
       await t.pumpAndSettle();
       expect(find.text('复用失败，请重试'), findsNothing);
+      if (appended) {
+        expect(openSheet, findsOneWidget);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+      }
       expect(find.byType(BottomSheet), findsNothing);
     }
 
@@ -193,8 +216,10 @@ void main() {
       await tap(find.bySemanticsLabel('今日记录第1页'));
     }
     await press('午餐');
+    expect(find.text('午餐明细'), findsOneWidget);
+    await press('追加食物');
     await press('复用');
-    await waitForCommit();
+    await waitForCommit(appended: true);
     expect(sumCalories(ledger.forMeal('午餐')), 450);
 
     now = now.add(const Duration(seconds: 1));
@@ -202,6 +227,7 @@ void main() {
       await tap(find.bySemanticsLabel('今日记录第1页'));
     }
     await press('午餐');
+    await press('追加食物');
     await press('历史同款');
     await press('全部餐次');
     await press(dinner.summary);
@@ -213,10 +239,9 @@ void main() {
     await t.enterText(find.byType(TextFormField).first, '番茄');
     await t.enterText(find.byType(TextFormField).last, '20');
     await press('保存');
-    await press('早餐');
     await press('确认入账');
-    await waitForCommit();
-    expect(sumCalories(ledger.forMeal('早餐')), 200);
+    await waitForCommit(appended: true);
+    expect(sumCalories(ledger.forMeal('午餐')), 650);
     expect((await latest('晚餐'))!.totalKcal, 410);
 
     final intakeBeforeSnacks = ledger.eaten;
@@ -255,7 +280,7 @@ void main() {
     await tap(find.byTooltip('按日期查看'));
     await press('确定');
     expect(find.text('零食'), findsOneWidget);
-    expect(find.text('450 kcal'), findsOneWidget);
+    expect(find.text('650 kcal'), findsOneWidget);
     expect(find.text('番茄'), findsOneWidget);
     await press('体重变化');
     expect(find.text('记录今日体重'), findsNothing);

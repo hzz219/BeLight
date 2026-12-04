@@ -29,12 +29,19 @@ String adviceDataSignature(List<RowData> entries, Plan plan, double weight) {
       .map((e) => (e['category'], e['created']))
       .toSet()
       .length;
+  // Two food entries can have the same energy while describing different meals.
+  final foodItems =
+      meals
+          .map((e) => jsonEncode([e['category'], e['name'], e['kcal']]))
+          .toList()
+        ..sort();
   return jsonEncode([
     sumCalories(meals),
     sumCalories(exercise),
     mealCount,
     ..._planFields(plan, weight),
     entries.length,
+    foodItems,
   ]);
 }
 

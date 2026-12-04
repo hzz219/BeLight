@@ -1,5 +1,6 @@
 import 'dart:async' show Completer;
 import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -32,6 +33,7 @@ void main() {
   }
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     temp = await Directory.systemTemp.createTemp('belight-advice');
     await databaseFactory.setDatabasesPath(temp.path);
@@ -69,6 +71,36 @@ void main() {
     ledger.dispose();
     await store.db.close();
     await temp.delete(recursive: true);
+  });
+
+  test('04:00 跨日、重新启动和新角色继承最后选择的超级运动', () async {
+    expect(ledger.style, Style.light);
+    await ledger.setStyle(Style.fire);
+    expect(
+      (await SharedPreferences.getInstance()).getString('last_selected_style'),
+      'fire',
+    );
+    now = DateTime(2026, 12, 3, 3, 59);
+    await ledger.checkDate();
+    expect(ledger.date, '2026-12-02');
+    now = now.add(const Duration(minutes: 1));
+    await ledger.checkDate();
+    await settled();
+    expect(ledger.style, Style.fire);
+    expect(ledger.date, '2026-12-03');
+    ledger.dispose();
+    ledger = Ledger(
+      store,
+      now: () => now,
+      requestAdvice: (_, __) async => '建议',
+    );
+    await ledger.reload();
+    expect(ledger.style, Style.fire);
+    final profile = Map<String, Object?>.from(ledger.profile!.row)
+      ..remove('id');
+    await ledger.saveProfile({...profile, 'name': '第二角色'}, 70);
+    await settled();
+    expect(ledger.style, Style.fire);
   });
 
   test('快捷、历史复用、运动、编辑和删除分别按最终账本刷新；仅改名不请求', () async {

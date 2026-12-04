@@ -32,7 +32,7 @@ void main() {
   test('指纹记录实际预算、实际周期及六个计划参数，餐次按同次入账计数', () {
     final p = plan();
     final original = adviceDataSignature(entries, p, weight);
-    expect(jsonDecode(original), [
+    expect((jsonDecode(original) as List).take(10), [
       440,
       200,
       2,
@@ -45,6 +45,11 @@ void main() {
       4,
     ]);
     expect(adviceDataSignature(entries.reversed.toList(), p, weight), original);
+    final renamed = [
+      {...entries.first, 'name': '米饭'},
+      ...entries.skip(1),
+    ];
+    expect(adviceDataSignature(renamed, p, weight), isNot(original));
     final previous = advicePlanKey(p, weight);
     for (final changes in <RowData>[
       {'target': 64},

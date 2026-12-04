@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 import 'ai_draft.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
-import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -147,7 +146,7 @@ Future<void> recordWeight(BuildContext context) async {
   }
 }
 
-Future<Uint8List?> pickForComposer(
+Future<List<XFile>> pickForComposer(
   Ledger ledger,
   ImageSource source,
   bool consult,
@@ -172,25 +171,8 @@ Future<Uint8List?> pickForComposer(
   }
 }
 
-Future<void> openComposer(
-  BuildContext c, {
-  bool consult = false,
-  bool photo = false,
-  String? category,
-  Uint8List? recovered,
-  PendingAiDraft? restore,
-}) async {
-  final ledger = c.read<Ledger>();
-  Uint8List? bytes = recovered;
-  final lockedMealType = category;
-  if (restore?.imagePath != null) {
-    try {
-      bytes = await File(restore!.imagePath!).readAsBytes();
-    } on FileSystemException {
-      if (c.mounted) notice(c, '照片文件不可用，已保留识别明细');
-    }
-  } else if (photo && bytes == null) {
-    final source = await showModalBottomSheet<ImageSource>(
+Future<ImageSource?> choosePhotoSource(BuildContext c) =>
+    showModalBottomSheet<ImageSource>(
       context: c,
       builder: (d) => SafeArea(
         child: Column(
@@ -210,35 +192,60 @@ Future<void> openComposer(
         ),
       ),
     );
-    if (source == null) return;
+
+Future<List<String>> stagePhotos(List<XFile> files, int capacity) async {
+  final paths = <String>[];
+  try {
+    for (final file in files.take(capacity)) {
+      final jpeg = await PhotoService.compress(file);
+      paths.add((await DraftStorage.imageFile(jpeg)).path);
+    }
+    return paths;
+  } catch (_) {
+    await Future.wait(paths.map(DraftStorage.release));
+    rethrow;
+  }
+}
+
+Future<void> openComposer(
+  BuildContext c, {
+  bool consult = false,
+  bool photo = false,
+  String? category,
+  List<XFile> recovered = const [],
+  PendingAiDraft? restore,
+}) async {
+  final ledger = c.read<Ledger>();
+  final lockedMealType = category ?? restore?.lockedMealType;
+  var paths = [...?restore?.imagePaths];
+  var truncated = false;
+  if (photo || recovered.isNotEmpty) {
     try {
-      bytes = await pickForComposer(ledger, source, consult, lockedMealType);
+      var files = recovered;
+      if (files.isEmpty) {
+        final source = await choosePhotoSource(c);
+        if (source == null || !c.mounted) return;
+        files = await pickForComposer(ledger, source, consult, lockedMealType);
+      }
+      if (files.isEmpty) return;
+      truncated = files.length > PhotoService.maxImages;
+      paths = await stagePhotos(files, PhotoService.maxImages);
     } catch (e) {
       if (c.mounted) notice(c, '无法读取照片：${friendly(e)}');
       return;
     }
-    if (bytes == null) return;
-  }
-  String? imagePath = restore?.imagePath;
-  if (bytes != null && imagePath == null) {
-    try {
-      imagePath = (await DraftStorage.imageFile(bytes)).path;
-    } catch (e) {
-      if (c.mounted) notice(c, '无法保存照片：${friendly(e)}');
-      return;
-    }
   }
   if (!c.mounted) {
-    if (restore == null) await DraftStorage.release(imagePath);
+    if (restore == null) await Future.wait(paths.map(DraftStorage.release));
     return;
   }
   final createdAt = restore?.createdAt ?? DateTime.now();
   final sessionId = '${ledger.profile!.id}-${createdAt.microsecondsSinceEpoch}';
-  final tabs = restore == null && !consult && bytes == null && category != '运动';
+  final tabs = restore == null && !consult && paths.isEmpty && category != '运动';
   final entry = EntrySheet(
     consult: consult,
-    photo: bytes,
-    initialImagePath: imagePath,
+    imagePaths: paths,
+    truncated: truncated,
     lockedMealType: lockedMealType,
     restored: restore,
     createdAt: createdAt,
@@ -260,14 +267,10 @@ Future<void> openComposer(
                 consult: false,
                 createdAt: DateTime.now(),
                 reuseSource: source,
-                lockedMealType: target,
+                lockedMealType: lockedMealType,
+                initialMealType: target,
               ),
             ),
-            details:
-                lockedMealType != null &&
-                    ledger.forMeal(lockedMealType).isNotEmpty
-                ? () => showDetails(d, lockedMealType, allowAdd: false)
-                : null,
           )
         : entry,
   );
@@ -289,13 +292,12 @@ Future<void> recoverComposer(BuildContext context) async {
     final info = jsonDecode(pending) as Map;
     final lost = await ImagePicker().retrieveLostData();
     if (lost.exception != null) throw lost.exception!;
-    final file = lost.files?.firstOrNull;
-    if (file == null || ledger.profile?.id != info['id']) return;
-    final bytes = await PhotoService.compress(file);
+    final files = lost.files ?? [];
+    if (files.isEmpty || ledger.profile?.id != info['id']) return;
     if (context.mounted) {
       await openComposer(
         context,
-        recovered: bytes,
+        recovered: files,
         consult: info['consult'] as bool,
         category: info['category'] as String?,
       );
@@ -313,17 +315,19 @@ Future<void> recoverComposer(BuildContext context) async {
 
 class EntrySheet extends StatefulWidget {
   final bool consult, embedded;
-  final Uint8List? photo;
-  final String? lockedMealType, initialImagePath;
+  final List<String> imagePaths;
+  final bool truncated;
+  final String? lockedMealType, initialMealType;
   final MealLog? reuseSource;
   final PendingAiDraft? restored;
   final DateTime createdAt;
   const EntrySheet({
     super.key,
     required this.consult,
-    this.photo,
-    this.initialImagePath,
+    this.imagePaths = const [],
+    this.truncated = false,
     this.lockedMealType,
+    this.initialMealType,
     this.restored,
     this.reuseSource,
     required this.createdAt,
@@ -340,6 +344,7 @@ class _EntrySheetState extends State<EntrySheet> {
   late String category =
       widget.restored?.selectedMealType ??
       widget.lockedMealType ??
+      widget.initialMealType ??
       defaultMeal(DateTime.now().hour);
   late String? chosenMeal =
       widget.restored?.selectedMealType ?? widget.lockedMealType;
@@ -351,14 +356,16 @@ class _EntrySheetState extends State<EntrySheet> {
   ];
   late Estimate? estimate = widget.restored?.result;
   late String? adviceContext = widget.restored?.adviceContext;
-  late Uint8List? photo = widget.photo;
-  late String? imagePath = widget.initialImagePath;
-  bool get ownsStagedImage => imagePath != null && estimate == null;
+  late List<String> imagePaths = [...widget.imagePaths];
   bool busy = false;
-  String error = '';
+  late String error = widget.truncated ? '最多可添加 5 张图片，已保留前 5 张' : '';
   @override
   void dispose() {
-    if (ownsStagedImage) unawaited(DraftStorage.release(imagePath));
+    if (estimate == null) {
+      for (final path in imagePaths) {
+        unawaited(DraftStorage.release(path));
+      }
+    }
     note.dispose();
     super.dispose();
   }
@@ -371,7 +378,8 @@ class _EntrySheetState extends State<EntrySheet> {
     noteText: note.text,
     result: estimate!,
     adviceContext: adviceContext,
-    imagePath: imagePath,
+    imagePaths: imagePaths,
+    lockedMealType: widget.lockedMealType,
     items: items,
   );
 
@@ -385,54 +393,58 @@ class _EntrySheetState extends State<EntrySheet> {
     }
   }
 
-  Future<void> resetResult() async {
-    final l = context.read<Ledger>();
+  Future<void> changeImages(List<String> next) async {
+    final old = imagePaths;
     if (estimate != null) {
-      await l.discardDraft(snapshot(l));
-    } else if (ownsStagedImage) {
-      await DraftStorage.release(imagePath);
+      final ledger = context.read<Ledger>();
+      await ledger.discardDraft(snapshot(ledger), retained: next);
+    } else {
+      for (final path in old.where((p) => !next.contains(p))) {
+        await DraftStorage.release(path);
+      }
     }
-    if (!mounted) return;
+    if (!mounted) {
+      await Future.wait(next.map(DraftStorage.release));
+      return;
+    }
     setState(() {
+      if (estimate != null) items = [];
       estimate = null;
       adviceContext = null;
-      items = [];
-      imagePath = null;
-      photo = null;
-      note.clear();
+      imagePaths = next;
       error = '';
-      chosenMeal = widget.lockedMealType;
-      category = chosenMeal ?? defaultMeal(DateTime.now().hour);
     });
   }
 
   Future<void> pick(ImageSource source) async {
     if (busy) return;
+    final capacity = PhotoService.maxImages - imagePaths.length;
+    if (capacity == 0) {
+      setState(() => error = '最多可添加 5 张图片');
+      return;
+    }
     final l = context.read<Ledger>();
     setState(() => busy = true);
+    var added = <String>[];
     try {
-      final bytes = await pickForComposer(l, source, consulting, chosenMeal);
-      if (!mounted || bytes == null) return;
-      final file = await DraftStorage.imageFile(bytes);
+      final files = await pickForComposer(
+        l,
+        source,
+        consulting,
+        widget.lockedMealType,
+      );
+      if (!mounted || files.isEmpty) return;
+      added = await stagePhotos(files, capacity);
       if (!mounted) {
-        await DraftStorage.release(file.path);
+        await Future.wait(added.map(DraftStorage.release));
         return;
       }
-      if (estimate != null) {
-        await resetResult();
-      } else if (ownsStagedImage) {
-        await DraftStorage.release(imagePath);
+      await changeImages([...imagePaths, ...added]);
+      if (mounted && files.length > capacity) {
+        setState(() => error = '最多可添加 5 张图片，已保留前 5 张');
       }
-      if (!mounted) {
-        await DraftStorage.release(file.path);
-        return;
-      }
-      setState(() {
-        photo = bytes;
-        imagePath = file.path;
-        error = '';
-      });
     } catch (e) {
+      await Future.wait(added.map(DraftStorage.release));
       if (mounted) setState(() => error = '无法读取照片：${friendly(e)}');
     } finally {
       if (mounted) setState(() => busy = false);
@@ -440,31 +452,14 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 
   Future<void> changePhoto() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (d) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: const Text('拍照'),
-              onTap: () => Navigator.pop(d, ImageSource.camera),
-            ),
-            ListTile(
-              title: const Text('从相册选择'),
-              onTap: () => Navigator.pop(d, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
+    final source = await choosePhotoSource(context);
     if (mounted && source != null) await pick(source);
   }
 
   Future<void> analyze() async {
     if (busy) return;
     final l = context.read<Ledger>();
-    if (photo == null && note.text.trim().isEmpty) {
+    if (imagePaths.isEmpty && note.text.trim().isEmpty) {
       setState(() => error = '请先选择照片或输入描述');
       return;
     }
@@ -505,7 +500,7 @@ class _EntrySheetState extends State<EntrySheet> {
       final result = await l.estimate(
         consulting ? 'consult' : 'log',
         '${note.text}\n当前选择：$category',
-        photo,
+        imagePaths,
       );
       if (!mounted) return;
       setState(() {
@@ -539,6 +534,7 @@ class _EntrySheetState extends State<EntrySheet> {
         items = [...items, item];
       } else {
         items[index] = {
+          if (items[index]['note'] case final String note) 'note': note,
           ...item,
           if (items[index]['ai'] == true &&
               foodKey(items[index]['name'] as String) ==
@@ -618,7 +614,7 @@ class _EntrySheetState extends State<EntrySheet> {
                           ? '微调后入账'
                           : consulting
                           ? '事前咨询'
-                          : photo != null
+                          : imagePaths.isNotEmpty
                           ? (estimate == null ? '拍照识别' : 'AI 拍照识别结果')
                           : '记录饮食或运动',
                       style: const TextStyle(
@@ -632,7 +628,19 @@ class _EntrySheetState extends State<EntrySheet> {
                       onPressed: busy
                           ? null
                           : () async {
-                              await resetResult();
+                              setState(() => busy = true);
+                              try {
+                                await changeImages([]);
+                                if (!mounted) return;
+                                note.clear();
+                              } catch (e) {
+                                if (mounted) {
+                                  setState(() => error = friendly(e));
+                                }
+                                return;
+                              } finally {
+                                if (mounted) setState(() => busy = false);
+                              }
                               if (mounted) await changePhoto();
                             },
                       child: const Text('清空重来 / 换图'),
@@ -670,49 +678,79 @@ class _EntrySheetState extends State<EntrySheet> {
                     ),
                   ],
                 ),
-                if (photo != null)
-                  Padding(
+                SizedBox(
+                  height: 96,
+                  child: ListView(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      children: [
-                        InkWell(
-                          onTap: busy ? null : changePhoto,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: Image.memory(
-                              photo!,
-                              width: 76,
-                              height: 76,
-                              fit: BoxFit.cover,
-                            ),
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final path in imagePaths)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Stack(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(14),
+                                child: Image.file(
+                                  File(path),
+                                  width: 80,
+                                  height: 80,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      const SizedBox.square(
+                                        dimension: 80,
+                                        child: Icon(
+                                          Icons.broken_image_outlined,
+                                        ),
+                                      ),
+                                ),
+                              ),
+                              Positioned(
+                                top: 0,
+                                right: 0,
+                                child: IconButton.filled(
+                                  tooltip:
+                                      '删除第${imagePaths.indexOf(path) + 1}张图片',
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 30,
+                                    height: 30,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  icon: const Icon(Icons.close, size: 16),
+                                  onPressed: busy
+                                      ? null
+                                      : () async {
+                                          setState(() => busy = true);
+                                          try {
+                                            await changeImages(
+                                              [...imagePaths]..remove(path),
+                                            );
+                                          } catch (e) {
+                                            if (mounted) {
+                                              setState(
+                                                () => error = friendly(e),
+                                              );
+                                            }
+                                          } finally {
+                                            if (mounted) {
+                                              setState(() => busy = false);
+                                            }
+                                          }
+                                        },
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        TextButton(
+                      if (imagePaths.length < PhotoService.maxImages)
+                        OutlinedButton.icon(
                           onPressed: busy ? null : changePhoto,
-                          child: const Text('重选照片'),
+                          icon: const Icon(Icons.add),
+                          label: const Text('添加图片'),
                         ),
-                        IconButton(
-                          tooltip: '删除照片',
-                          onPressed: busy
-                              ? null
-                              : () async {
-                                  if (estimate != null) {
-                                    await resetResult();
-                                  } else {
-                                    await DraftStorage.release(imagePath);
-                                    if (mounted) {
-                                      setState(() {
-                                        photo = null;
-                                        imagePath = null;
-                                      });
-                                    }
-                                  }
-                                },
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
+                ),
                 TextField(
                   controller: note,
                   minLines: 1,
@@ -720,9 +758,9 @@ class _EntrySheetState extends State<EntrySheet> {
                   enabled: !busy,
                   onChanged: (_) => checkpoint(),
                   decoration: InputDecoration(
-                    labelText: photo == null ? '文字描述' : '补充备注',
-                    hintText: photo != null
-                        ? '可选：补充食用比例，如只吃了一半，留空默认全吃'
+                    labelText: imagePaths.isEmpty ? '文字描述' : '补充备注',
+                    hintText: imagePaths.isNotEmpty
+                        ? '可选：补充食用说明，如‘图1是全部、图2是吃剩的，请扣减剩余’或‘只吃了一半’'
                         : category == '运动'
                         ? '输入运动描述，如：快走 35 分钟'
                         : '输入食物描述，如：一碗牛肉面加一个卤蛋',
@@ -860,7 +898,12 @@ class _EntrySheetState extends State<EntrySheet> {
                 Wrap(
                   spacing: 4,
                   children: [
-                    for (final m in reusing ? meals : categories)
+                    for (final m
+                        in widget.lockedMealType != null
+                            ? [widget.lockedMealType!]
+                            : reusing
+                            ? meals
+                            : categories)
                       ChoiceChip(
                         label: Text(m),
                         shape: const StadiumBorder(),
@@ -903,89 +946,106 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 }
 
-Future<void> showDetails(
-  BuildContext c,
-  String meal, {
-  bool allowAdd = true,
-}) async {
-  await showModalBottomSheet<void>(
-    context: c,
-    isScrollControlled: true,
-    builder: (sheet) => SafeArea(
-      child: Consumer<Ledger>(
-        builder: (context, l, _) {
-          final rows = l.forMeal(meal);
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  title: Text('$meal明细'),
-                  trailing: Text('${sumCalories(rows)} kcal'),
+Future<void> showDetails(BuildContext context, String meal) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => MealDetailSheet(meal: meal),
+    );
+
+class MealDetailSheet extends StatelessWidget {
+  final String meal;
+  const MealDetailSheet({super.key, required this.meal});
+
+  @override
+  Widget build(BuildContext context) {
+    final ledger = context.watch<Ledger>();
+    final rows = ledger.forMeal(meal);
+    final comment = latestMealComment(rows);
+    if (rows.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            ledger.forMeal(meal).isEmpty) {
+          Navigator.pop(context);
+        }
+      });
+    }
+    return FractionallySizedBox(
+      heightFactor: .72,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('$meal明细', style: Theme.of(context).textTheme.titleLarge),
+              Text(
+                '${sumCalories(rows)} kcal',
+                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
-                for (final r in rows)
-                  ListTile(
-                    title: Text(r['name'] as String),
-                    subtitle: Text(
-                      [
-                        if (meal == '零食')
-                          if (DateTime.tryParse('${r['created']}')
-                              case final DateTime time)
+              ),
+              if (comment.isNotEmpty) Text(comment),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: rows.length,
+                  itemBuilder: (_, i) {
+                    final row = rows[i],
+                        time = DateTime.tryParse('${row['created']}');
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(row['name'] as String),
+                      subtitle: Text(
+                        [
+                          if (time != null)
                             TimeOfDay.fromDateTime(
                               time.toLocal(),
                             ).format(context),
-                        '${r['kcal']} kcal',
-                      ].join(' · '),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: '修改',
-                          icon: const Icon(Icons.edit_outlined),
-                          onPressed: () async {
-                            final data = await itemDialog(
-                              context,
-                              row: r,
-                              exercise: meal == '运动',
-                            );
-                            if (data != null) {
-                              await l.edit(r, data);
-                            }
-                          },
-                        ),
-                        IconButton(
-                          tooltip: '删除',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () async {
-                            if (await confirm(
-                              context,
-                              '删除明细',
-                              '删除「${r['name']}」后会重新计算今日热量。',
-                              '删除',
-                            )) {
-                              await l.remove(r);
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                if (allowAdd)
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.add),
-                    label: const Text('添加记录'),
-                    onPressed: () {
-                      Navigator.pop(sheet);
-                      openComposer(c, category: meal);
-                    },
-                  ),
-              ],
-            ),
-          );
-        },
+                          if ((row['note'] as String? ?? '').isNotEmpty)
+                            row['note'],
+                          '${row['kcal']} kcal',
+                        ].join(' · '),
+                      ),
+                      onTap: () async {
+                        final changes = await itemDialog(
+                          context,
+                          row: row,
+                          exercise: meal == '运动',
+                        );
+                        if (changes != null) await ledger.edit(row, changes);
+                      },
+                      trailing: IconButton(
+                        tooltip: '删除',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () async {
+                          if (await confirm(
+                            context,
+                            '删除明细',
+                            '删除「${row['name']}」后会重新计算今日热量。',
+                            '删除',
+                          )) {
+                            await ledger.remove(row);
+                          }
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.add),
+                label: Text(meal == '运动' ? '添加记录' : '追加食物'),
+                onPressed: () => openComposer(context, category: meal),
+              ),
+            ],
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

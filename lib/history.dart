@@ -33,7 +33,7 @@ class _HistoryPageState extends State<HistoryPage> {
         'entries',
         where: 'profile_id=?',
         whereArgs: [id],
-        orderBy: 'created DESC, id DESC',
+        orderBy: 'id ASC',
       );
       final scales = await tx.query(
         'weights',
@@ -319,6 +319,11 @@ class _LogGroup extends StatelessWidget {
             ),
           ),
         ),
+        if (latestMealComment(items).isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(latestMealComment(items)),
+          ),
         for (final item in items)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

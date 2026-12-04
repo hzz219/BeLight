@@ -9,7 +9,8 @@ class PendingAiDraft {
   final int owner;
   final DateTime createdAt;
   final String mode, noteText, selectedMealType;
-  final String? imagePath, adviceContext;
+  final String? adviceContext, lockedMealType;
+  final List<String> imagePaths;
   final Estimate result;
   final List<RowData> items;
   PendingAiDraft({
@@ -18,11 +19,13 @@ class PendingAiDraft {
     required this.mode,
     required this.noteText,
     required this.selectedMealType,
-    this.imagePath,
+    List<String> imagePaths = const [],
+    this.lockedMealType,
     this.adviceContext,
     required this.result,
     required List<RowData> items,
-  }) : items = List.unmodifiable(
+  }) : imagePaths = List.unmodifiable(imagePaths),
+       items = List.unmodifiable(
          items.map((r) => Map<String, Object?>.unmodifiable(r)),
        );
 
@@ -48,7 +51,8 @@ class PendingAiDraft {
     'owner': owner,
     'createdAt': createdAt.toUtc().toIso8601String(),
     'mode': mode,
-    'imagePath': imagePath,
+    'imagePaths': imagePaths,
+    if (lockedMealType != null) 'lockedMealType': lockedMealType,
     'noteText': noteText,
     'selectedMealType': selectedMealType,
     'items': items,
@@ -81,7 +85,13 @@ class PendingAiDraft {
       mode: mode,
       noteText: d['noteText'] as String,
       selectedMealType: category,
-      imagePath: d['imagePath'] as String?,
+      imagePaths: d['imagePaths'] is List
+          ? (d['imagePaths'] as List)
+                .whereType<String>()
+                .take(PhotoService.maxImages)
+                .toList()
+          : [if (d['imagePath'] case final String path) path],
+      lockedMealType: d['lockedMealType'] as String?,
       adviceContext: d['adviceContext'] as String?,
       items: items,
       result: Estimate(

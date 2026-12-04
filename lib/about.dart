@@ -1,96 +1,34 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
-
-import 'services/app_update.dart';
+import 'package:provider/provider.dart';
+import 'entry_sheet.dart' show notice;
+import 'services/update_service.dart';
 
 class AboutPage extends StatefulWidget {
-  final http.Client Function() createClient;
-  const AboutPage({super.key, this.createClient = http.Client.new});
+  const AboutPage({super.key});
 
   @override
   State<AboutPage> createState() => _AboutPageState();
 }
 
 class _AboutPageState extends State<AboutPage> {
-  static const platform = MethodChannel('pure_deficit/updates');
-  late final client = widget.createClient();
-  String? version, buildNumber, update;
-  String message = '';
-  bool busy = false, downloadRequested = false;
-
   @override
   void initState() {
     super.initState();
-    run(readVersion);
-  }
-
-  @override
-  void dispose() {
-    client.close();
-    super.dispose();
-  }
-
-  Future<void> readVersion() async {
-    final info = await platform.invokeMapMethod<String, String>('version');
-    if (info?['name'] == null) throw const FormatException('无法读取已安装版本');
-    if (!mounted) return;
-    setState(() {
-      version = info!['name'];
-      buildNumber = info['build'];
-    });
+    run(context.read<UpdateService>().markViewed);
   }
 
   Future<void> run(Future<void> Function() action) async {
-    if (busy) return;
-    setState(() {
-      busy = true;
-      message = '';
-    });
     try {
       await action();
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => message = switch (error) {
-            FormatException e => e.message,
-            PlatformException e => e.message ?? '系统操作失败，请重试',
-            _ => '无法连接 GitHub，请检查网络后重试',
-          },
-        );
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
+    } catch (_) {
+      if (mounted) notice(context, '操作未完成，请重试');
     }
-  }
-
-  Future<void> check() async {
-    setState(() {
-      update = null;
-      downloadRequested = false;
-    });
-    if (version == null) await readVersion();
-    if (!mounted) return;
-    final tag = await checkForUpdate(client, version!);
-    if (!mounted) return;
-    setState(() {
-      update = tag;
-      message = tag == null ? '当前已是最新版本' : '发现新版本 $tag';
-    });
-  }
-
-  Future<void> download() async {
-    final tag = update!;
-    setState(() => downloadRequested = true);
-    final result = await platform.invokeMethod<String>('download', {
-      'url': apkUrl(tag),
-      'filename': 'BeLight-$tag.apk',
-    });
-    if (mounted) setState(() => message = result!);
   }
 
   @override
   Widget build(BuildContext context) {
+    final service = context.watch<UpdateService>();
+    final info = service.installed, latest = service.latest;
     return Scaffold(
       appBar: AppBar(title: const Text('关于')),
       body: SafeArea(
@@ -110,55 +48,50 @@ class _AboutPageState extends State<AboutPage> {
                           '轻缺口 · BeLight',
                           style: Theme.of(context).textTheme.headlineSmall,
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         Text(
-                          version == null
-                              ? (busy ? '正在读取版本…' : '版本信息暂不可用')
-                              : '当前版本 $version（构建 $buildNumber）',
+                          info == null
+                              ? '正在读取版本…'
+                              : '当前版本 ${info.version}（构建 ${info.buildNumber}）',
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 8),
+                        Text(
+                          service.busy
+                              ? '正在检查更新…'
+                              : service.error ??
+                                    (service.available
+                                        ? '发现新版本 v${latest!.version}'
+                                        : latest == null
+                                        ? '尚未检查更新'
+                                        : '当前已是最新版本'),
+                        ),
+                        if (latest != null && latest.notes.trim().isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(latest.notes),
+                          ),
                         Wrap(
                           spacing: 8,
-                          runSpacing: 8,
                           children: [
                             OutlinedButton.icon(
-                              onPressed: busy ? null : () => run(check),
                               icon: const Icon(Icons.refresh),
                               label: const Text('检查更新'),
+                              onPressed: service.busy
+                                  ? null
+                                  : () => run(() async {
+                                      await service.check();
+                                      await service.dismiss();
+                                    }),
                             ),
-                            if (update != null)
+                            if (service.available)
                               FilledButton.icon(
-                                onPressed: busy ? null : () => run(download),
                                 icon: const Icon(Icons.download_outlined),
-                                label: Text('下载 $update'),
+                                label: const Text('前往下载'),
+                                onPressed: () =>
+                                    run(() => service.open(latest!.download)),
                               ),
                           ],
                         ),
-                        if (busy)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 12),
-                            child: LinearProgressIndicator(),
-                          ),
-                        if (message.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Semantics(
-                              liveRegion: true,
-                              child: Text(message),
-                            ),
-                          ),
-                        if (downloadRequested && update != null)
-                          TextButton(
-                            onPressed: busy
-                                ? null
-                                : () => run(
-                                    () => platform.invokeMethod<void>(
-                                      'open',
-                                      apkUrl(update!),
-                                    ),
-                                  ),
-                            child: const Text('通过浏览器下载'),
-                          ),
                       ],
                     ),
                   ),
@@ -169,14 +102,8 @@ class _AboutPageState extends State<AboutPage> {
                     title: const Text('GitHub 主页'),
                     subtitle: const Text('hzz219/BeLight'),
                     trailing: const Icon(Icons.open_in_new),
-                    onTap: busy
-                        ? null
-                        : () => run(
-                            () => platform.invokeMethod<void>(
-                              'open',
-                              repositoryUrl,
-                            ),
-                          ),
+                    onTap: () =>
+                        run(() => service.open(Uri.parse(repositoryUrl))),
                   ),
                 ),
               ],
@@ -186,4 +113,44 @@ class _AboutPageState extends State<AboutPage> {
       ),
     );
   }
+}
+
+Future<void> showUpdatePrompt(
+  BuildContext context,
+  UpdateService service,
+) async {
+  final latest = service.latest!;
+  await showDialog<void>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: Text('发现新版本 v${latest.version}'),
+      content: SingleChildScrollView(
+        child: Text(latest.notes.isEmpty ? '新版本已可下载。' : latest.notes),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            try {
+              await service.dismiss();
+              if (d.mounted) Navigator.pop(d);
+            } catch (_) {
+              if (d.mounted) notice(d, '无法保存跳过状态，请重试');
+            }
+          },
+          child: const Text('跳过本次更新'),
+        ),
+        FilledButton(
+          onPressed: () async {
+            try {
+              await service.open(latest.download);
+              if (d.mounted) Navigator.pop(d);
+            } catch (_) {
+              if (d.mounted) notice(d, '无法打开下载地址，请重试');
+            }
+          },
+          child: const Text('立即下载'),
+        ),
+      ],
+    ),
+  );
 }

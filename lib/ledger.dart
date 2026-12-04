@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:sqflite/sqflite.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
-import 'dart:typed_data';
 import 'ai.dart';
 import 'ai_draft.dart';
 import 'daily_advice.dart';
@@ -54,10 +54,23 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _draftWrite = Future.value();
   PendingAiDraft? get pendingDraft => _drafts[profile?.id];
   Future<void> get draftSaved => _draftWrite;
-  Future<Estimate> estimate(String mode, String note, Uint8List? photo) =>
-      AiService.estimate(store, mode, snapshot(), note: note, photo: photo);
+  Future<Estimate> estimate(
+    String mode,
+    String note,
+    List<String> imagePaths,
+  ) => AiService.estimate(
+    store,
+    mode,
+    snapshot(),
+    note: note,
+    imagePaths: imagePaths,
+  );
 
-  Future<void> _setDraft(int owner, PendingAiDraft? value) {
+  Future<void> _setDraft(
+    int owner,
+    PendingAiDraft? value, {
+    List<String> retained = const [],
+  }) {
     final previous = _drafts[owner];
     if (value == null) {
       _drafts.remove(owner);
@@ -75,9 +88,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         }
         rethrow;
       }
-      if (previous?.imagePath != value?.imagePath &&
-          !_drafts.values.any((d) => d.imagePath == previous?.imagePath)) {
-        await DraftStorage.release(previous?.imagePath);
+      for (final path in previous?.imagePaths ?? const <String>[]) {
+        if (!retained.contains(path) &&
+            !_drafts.values.any((d) => d.imagePaths.contains(path))) {
+          await DraftStorage.release(path);
+        }
       }
     });
     notifyListeners();
@@ -85,9 +100,12 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> keepDraft(PendingAiDraft draft) => _setDraft(draft.owner, draft);
-  Future<void> discardDraft(PendingAiDraft draft) async {
+  Future<void> discardDraft(
+    PendingAiDraft draft, {
+    List<String> retained = const [],
+  }) async {
     if (_drafts[draft.owner]?.id == draft.id) {
-      await _setDraft(draft.owner, null);
+      await _setDraft(draft.owner, null, retained: retained);
     }
   }
 
@@ -101,7 +119,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     final dir = await DraftStorage.directory();
     await for (final file in dir.list()) {
       if (file is File &&
-          !_drafts.values.any((d) => d.imagePath == file.path)) {
+          !_drafts.values.any((d) => d.imagePaths.contains(file.path))) {
         await DraftStorage.release(file.path);
       }
     }
@@ -244,7 +262,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   ) async {
     final records = await tx.query(
       'entries',
-      columns: ['category', 'kcal', 'created'],
+      columns: ['category', 'name', 'kcal', 'created'],
       where: _dayWhere,
       whereArgs: key,
     );
@@ -327,6 +345,22 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  Future<String> _initialStyle(DatabaseExecutor tx, int owner) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('last_selected_style');
+    if (Style.values.any((s) => s.name == saved)) return saved!;
+    // On upgrade there may be several days of style history but no preference yet.
+    final previous = await tx.query(
+      'days',
+      columns: ['style'],
+      where: 'profile_id=? AND logical_date<?',
+      whereArgs: [owner, logicalDate(_now())],
+      orderBy: 'logical_date DESC',
+      limit: 1,
+    );
+    return previous.firstOrNull?['style'] as String? ?? Style.light.name;
+  }
+
   Future<void> _load() async {
     final revision = ++_revision,
         adviceRevision = _adviceRevision,
@@ -374,7 +408,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           await tx.insert('days', {
             'profile_id': p.id,
             'logical_date': now,
-            'style': Style.light.name,
+            'style': await _initialStyle(tx, p.id),
             ...budgetFields,
           });
         }
@@ -453,7 +487,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
             await tx.insert('days', {
               'profile_id': id,
               'logical_date': day,
-              'style': Style.light.name,
+              'style': await _initialStyle(tx, id!),
               'budget': budget,
               'base': base,
               'planAdviceRevision': 1,
@@ -514,7 +548,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       });
     }
     notifyListeners();
-    await saved;
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      saved,
+      prefs.setString('last_selected_style', value.name),
+    ]);
   }
 
   Future<void> weight(double value) async {
@@ -577,7 +615,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     }
     final items = [
       for (final item in editedItems ?? source.items)
-        {'name': item['name'], 'kcal': item['kcal']},
+        {
+          'name': item['name'],
+          'kcal': item['kcal'],
+          if (item['note'] != null) 'note': item['note'],
+        },
     ];
     if (items.isEmpty ||
         (editedTotalKcal != null && editedTotalKcal != sumCalories(items))) {
@@ -664,6 +706,8 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           'created': now.toIso8601String(),
           'category': category,
           'comment': comment,
+          if (category != '运动')
+            'note': i['note'] ?? draft?.noteText.trim() ?? '',
           'warning': warning ? 1 : 0,
           if (category == '运动')
             'duration_minutes':

@@ -13,11 +13,9 @@ class QuickFoodSheet extends StatefulWidget {
   final String? initialMeal;
   final Widget ai;
   final Future<bool?> Function(MealLog, String) editMeal;
-  final VoidCallback? details;
   const QuickFoodSheet({
     super.key,
     this.initialMeal,
-    this.details,
     required this.ai,
     required this.editMeal,
   });
@@ -297,15 +295,6 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
                   ),
                   if (error.isNotEmpty && activeTab != 2)
                     Text(error, style: TextStyle(color: c.error)),
-                  if (widget.details != null)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        onPressed: busy ? null : widget.details,
-                        icon: const Icon(Icons.receipt_long_outlined, size: 16),
-                        label: Text('查看或修改已记${widget.initialMeal}'),
-                      ),
-                    ),
                   Expanded(
                     child: IndexedStack(
                       index: activeTab,
@@ -570,7 +559,10 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
                                         Wrap(
                                           spacing: 2,
                                           children: [
-                                            for (final m in meals)
+                                            for (final m
+                                                in widget.initialMeal == null
+                                                    ? meals
+                                                    : [meal])
                                               TextButton(
                                                 style: TextButton.styleFrom(
                                                   minimumSize: const Size(

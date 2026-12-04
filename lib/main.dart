@@ -3,6 +3,8 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
+import 'about.dart';
+import 'services/update_service.dart';
 import 'dashboard.dart';
 import 'database.dart';
 import 'entry_sheet.dart';
@@ -23,8 +25,11 @@ class PureDeficit extends StatelessWidget {
   final Ledger ledger;
   const PureDeficit({super.key, required this.ledger});
   @override
-  Widget build(BuildContext c) => ChangeNotifierProvider.value(
-    value: ledger,
+  Widget build(BuildContext c) => MultiProvider(
+    providers: [
+      ChangeNotifierProvider.value(value: ledger),
+      ChangeNotifierProvider(create: (_) => UpdateService()),
+    ],
     child: Consumer<Ledger>(
       builder: (c, l, _) => MaterialApp(
         title: '轻缺口',
@@ -48,11 +53,27 @@ class Landing extends StatefulWidget {
 
 class _LandingState extends State<Landing> {
   (int, String, int)? _queuedPlan;
+  String? prompted;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final ledger = context.watch<Ledger>();
+    final updates = context.watch<UpdateService?>();
+    if (updates != null &&
+        updates.unread &&
+        prompted != updates.latest?.version.toString() &&
+        ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            updates.unread &&
+            prompted != updates.latest?.version.toString() &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          prompted = updates.latest?.version.toString();
+          unawaited(showUpdatePrompt(context, updates));
+        }
+      });
+    }
     final pending = ModalRoute.isCurrentOf(context) == true
         ? ledger.pendingPlanAdvice
         : null;
@@ -73,6 +94,7 @@ class _LandingState extends State<Landing> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        unawaited(context.read<UpdateService?>()?.check());
         recoverComposer(context);
       }
     });

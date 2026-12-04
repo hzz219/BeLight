@@ -12,7 +12,7 @@ class LocalDb {
   final Database db;
   late final apis = ApiStore(db);
   LocalDb(this.db);
-  static const version = 5;
+  static const version = 6;
   static const _logFields =
       'id,profile_id,logical_date,category,name,kcal,comment,warning,created';
   static const _entriesView =
@@ -128,6 +128,15 @@ class LocalDb {
         'CREATE INDEX entries_by_day ON meal_logs(profile_id,logical_date)',
       );
       await db.execute(_entriesView);
+    }
+    if (oldVersion < 6 && newVersion >= 6) {
+      await db.execute(
+        "ALTER TABLE meal_logs ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+      );
+      await db.execute('DROP VIEW entries');
+      await db.execute(
+        "CREATE VIEW entries AS SELECT $_logFields,NULL AS duration_minutes,note FROM meal_logs UNION ALL SELECT $_logFields,duration_minutes,'' AS note FROM exercise_logs",
+      );
     }
   }
 
@@ -261,7 +270,12 @@ class LocalDb {
       imagePath: (first['local_image'] ?? first['image_path']) as String?,
       repeatCount: count,
       items: [
-        for (final row in batch) {'name': row['name'], 'kcal': row['kcal']},
+        for (final row in batch)
+          {
+            'name': row['name'],
+            'kcal': row['kcal'],
+            if ((row['note'] as String? ?? '').isNotEmpty) 'note': row['note'],
+          },
       ],
     );
   }
@@ -328,6 +342,7 @@ class LocalDb {
         final columns = schema.map((c) => c['name']).toSet();
         for (final item in data[t]) {
           final row = Map<String, Object?>.from(item as Map);
+          if (t == 'meal_logs' && data['version'] < 6) row['note'] = '';
           if (t == 'days' && data['version'] < 3) {
             row.addAll({
               'adviceByStyleJson': '{}',

@@ -187,7 +187,11 @@ void main() {
     await counts(5);
 
     Future<void> book(Uint8List? photo) async {
-      final estimate = await l.estimate('log', '一个鸡蛋', photo);
+      final file = photo == null ? null : await DraftStorage.imageFile(photo);
+      final estimate = await l.estimate('log', '一个鸡蛋', [
+        if (file != null) file.path,
+      ]);
+      if (file != null) await DraftStorage.release(file.path);
       final draft = PendingAiDraft(
         owner: 1,
         createdAt: now,

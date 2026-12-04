@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -11,13 +12,18 @@ import 'database.dart';
 import 'domain.dart';
 
 class PhotoService {
-  static Future<Uint8List?> pick(ImageSource source) async {
-    final photo = await ImagePicker().pickImage(
+  static const maxImages = 5;
+  static Future<List<XFile>> pick(ImageSource source) async {
+    final picker = ImagePicker();
+    if (source == ImageSource.gallery) {
+      return picker.pickMultiImage(maxWidth: 1024, maxHeight: 1024);
+    }
+    final image = await picker.pickImage(
       source: source,
       maxWidth: 1024,
       maxHeight: 1024,
     );
-    return photo == null ? null : compress(photo);
+    return [if (image != null) image];
   }
 
   static Future<Uint8List> compress(XFile photo) async {
@@ -124,7 +130,7 @@ class AiService {
     String mode,
     RowData snapshot, {
     String note = '',
-    Uint8List? photo,
+    List<String> imagePaths = const [],
   }) async {
     if (mode != 'log' && mode != 'consult') {
       throw ArgumentError.value(mode, 'mode');
@@ -135,7 +141,7 @@ class AiService {
       snapshot,
       (data) => Estimate.parse(data, logging: mode == 'log'),
       note: note,
-      photo: photo,
+      imagePaths: imagePaths,
     );
     return reply.value;
   }
@@ -167,7 +173,7 @@ class AiService {
     RowData snapshot,
     T Function(Map<String, dynamic>) parse, {
     String note = '',
-    Uint8List? photo,
+    List<String> imagePaths = const [],
     String? testProviderId,
   }) async {
     final provider = testProviderId == null
@@ -201,7 +207,7 @@ class AiService {
               '今日风格只是偏好，不能算作已完成运动。快照只含已入账记录。'
               '按今日风格分别给出策略：不运动侧重日常均衡用餐；轻量运动兼顾规律用餐和轻活动；超级运动可结合实际训练安排补水和训练前后用餐。'
               '只建议当前时段接下来可做的事，已经记录的餐次可回顾。log 模式的下一餐建议须按快照加上本次估算后的额度生成。'
-              '按用户实际摄入份量或运动估算，不虚构未提供的食物或运动。图片无备注默认全吃。结合当前时间推断餐次。咨询仅估算。不要鼓励跳餐、过度限制或补偿运动。';
+              '按用户实际摄入份量或运动估算，不虚构未提供的食物或运动。不同菜品的多张图片请合并识别并逐项列出。若图片呈现餐前全貌和餐后剩余，或备注说明有剩余，请根据前后图和说明扣除剩余，估算实际摄入量及热量，同一份食物切勿重复累计。其余图片无备注时默认全吃。结合当前时间推断餐次。咨询仅估算。不要鼓励跳餐、过度限制或补偿运动。';
     final input = mode == 'test'
         ? '测试连接'
         : jsonEncode({'状态快照': snapshot, '用户输入': note});
@@ -211,16 +217,18 @@ class AiService {
         {'role': 'system', 'content': instruction},
         {
           'role': 'user',
-          'content': photo == null
+          'content': imagePaths.isEmpty
               ? input
               : [
                   {'type': 'text', 'text': input},
-                  {
-                    'type': 'image_url',
-                    'image_url': {
-                      'url': 'data:image/jpeg;base64,${base64Encode(photo)}',
+                  for (final path in imagePaths)
+                    {
+                      'type': 'image_url',
+                      'image_url': {
+                        'url':
+                            'data:image/jpeg;base64,${base64Encode(await File(path).readAsBytes())}',
+                      },
                     },
-                  },
                 ],
         },
       ],
@@ -280,7 +288,7 @@ class AiService {
         usage,
         instruction,
         input,
-        photo != null,
+        imagePaths.length,
         output,
       );
       await store.db.insert('api_usage_logs', {
@@ -305,7 +313,7 @@ class AiService {
     Object? usage,
     String instruction,
     String input,
-    bool hasPhoto,
+    int imageCount,
     String output,
   ) {
     int? reported(String key) {
@@ -334,7 +342,7 @@ class AiService {
             ? math.max(0, total - completion)
             : estimateText(instruction) +
                   estimateText(input) +
-                  (hasPhoto ? 300 : 0));
+                  300 * imageCount);
     final usedPrompt = prompt == null && total != null
         ? math.min(total, inputEstimate)
         : inputEstimate;

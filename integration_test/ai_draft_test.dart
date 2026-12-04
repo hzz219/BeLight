@@ -209,7 +209,7 @@ void main() {
       ..['imagePath'] = paths.first;
     expect(PendingAiDraft.decode(jsonEncode(old)).imagePaths, [paths.first]);
     await t.dragFrom(
-      t.getTopCenter(find.byType(BottomSheet)) + const Offset(0, 15),
+      t.getRect(find.byType(BottomSheet)).topCenter + const Offset(0, 15),
       const Offset(0, 650),
     );
     await t.pumpAndSettle();

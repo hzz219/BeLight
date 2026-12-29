@@ -14,6 +14,7 @@ import 'database.dart';
 import 'domain.dart';
 import 'food_library.dart';
 import 'theme.dart';
+import 'steps.dart';
 
 typedef _AdviceRequest = ({
   int owner,
@@ -31,9 +32,19 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Ledger(
     this.store, {
     DateTime Function() now = DateTime.now,
+    StepRead readSteps = readAndroidSteps,
     this.requestAdvice = AiService.refreshAdvice,
   }) : _now = now,
-       date = logicalDate(now());
+       date = logicalDate(now()) {
+    steps = StepSync(
+      store,
+      now,
+      readSteps,
+      notifyListeners,
+      (n) => walkingCredit(profile!, kg, n),
+    );
+  }
+  late final StepSync steps;
   List<Plan> profiles = [];
   Plan? profile;
   String date;
@@ -274,9 +285,14 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   int get todayIntakeKcal => eaten;
   int get todayExerciseKcal => burned;
   int get baseTdee => profile!.baseTdee(kg);
-  int get todayTotalBurned => baseTdee + todayExerciseKcal;
+  int get stepKcal => steps.count == null
+      ? 0
+      : netWalking(steps.credit(steps.count!), forMeal('运动'));
+  int get manualTotal => baseTdee + todayExerciseKcal;
+  int get todayTotalBurned => manualTotal + stepKcal;
   int get targetDeficit => profile!.deficit;
-  int get todayBudget => math.max(0, todayTotalBurned - targetDeficit);
+  int _allowed(int total) => math.max(0, total - targetDeficit);
+  int get todayBudget => _allowed(todayTotalBurned);
   int get remainingKcal => todayBudget - todayIntakeKcal;
   int get budget => profile!.budget(kg);
   int get remaining => remainingKcal;
@@ -309,6 +325,8 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> checkDate() async {
     if (date != logicalDate(_now())) {
       await reload();
+    } else {
+      unawaited(steps.refresh());
     }
     await _autoAdvice();
   }
@@ -327,6 +345,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    steps.reset();
     _cancelStyleTimer();
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -375,6 +394,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     final p =
         people.where((p) => p.id.toString() == active).firstOrNull ??
         people.firstOrNull;
+    final savedSteps = p == null ? null : await store.pref('steps:${p.id}');
     var weight = 0.0;
     var mode = Style.light;
     var advice = const DailyAdvice();
@@ -441,12 +461,23 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         advice.planRevision > _dailyAdvice.planRevision) {
       _dailyAdvice = advice;
     }
+    final changedPlan =
+        sameDay &&
+        (kg != weight ||
+            profile?.row['activity'] != p?.row['activity'] ||
+            profile?.row['height'] != p?.row['height']);
     profiles = people;
     profile = p;
     kg = weight;
     if (!sameDay || styleRevision == _styleRevision) style = mode;
     entries = logs;
     date = now;
+    if (steps.bind(p?.id, now, savedSteps)) {
+      unawaited(steps.refresh());
+    } else if (changedPlan) {
+      await steps.updateCredit();
+      if (_disposed || revision != _revision) return;
+    }
     notifyListeners();
   }
 
@@ -801,19 +832,20 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  // Keep device-derived measurements and adjustments out of AI requests.
   RowData snapshot() => {
     ...profile!.row,
     '当前体重': kg,
     '剩余天数': (profile!.days - dayNumber + 1).clamp(0, profile!.days),
     '今日风格': style.label,
     '今日基础摄入预算（千卡）': budget,
-    '今日总消耗（千卡）': todayTotalBurned,
+    '今日总消耗（千卡）': manualTotal,
     '目标缺口（千卡）': targetDeficit,
-    '今日动态预算（千卡）': todayBudget,
+    '今日动态预算（千卡）': _allowed(manualTotal),
     '今日累计已摄入（千卡）': eaten,
     '今日明细': entries,
     '今日已记录运动消耗（千卡）': burned,
-    '今日剩余可摄入（千卡）': remaining,
+    '今日剩余可摄入（千卡）': _allowed(manualTotal) - eaten,
     '当前时间': _now().toIso8601String(),
   };
 }

@@ -10,12 +10,30 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val steps by lazy { StepReader(this) }
+
+    override fun onPause() {
+        steps.stopSensor()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        steps.close()
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 704) steps.permissionResult(results.firstOrNull() == 0)
+    }
+
     private var pending: MethodChannel.Result? = null
     private var exportText: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "pure_deficit/steps").setMethodCallHandler(steps)
         val drafts = getSharedPreferences("ai_drafts", MODE_PRIVATE)
         MethodChannel(messenger, "pure_deficit/ai_drafts",
             io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
@@ -65,6 +83,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 703) steps.healthResult(resultCode, data)
         if (requestCode != 701 && requestCode != 702) return
         val reply = pending ?: return
         pending = null

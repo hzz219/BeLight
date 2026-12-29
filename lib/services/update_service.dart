@@ -60,6 +60,8 @@ class UpdateService extends ChangeNotifier {
   });
 
   PackageInfo? installed;
+  bool get stepTrial =>
+      installed?.packageName == 'com.local.pure_deficit.steptrial';
   AppRelease? latest;
   String? _dismissed;
   String? error;
@@ -80,8 +82,9 @@ class UpdateService extends ChangeNotifier {
     notifyListeners();
     http.Client? client;
     try {
-      client = createClient();
       installed = await PackageInfo.fromPlatform();
+      if (stepTrial) return;
+      client = createClient();
       final prefs = await SharedPreferences.getInstance();
       final response = await client
           .get(

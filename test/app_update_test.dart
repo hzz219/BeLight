@@ -29,6 +29,28 @@ void main() {
     );
   });
 
+  test('独立步数试用包不访问正式版更新源', () async {
+    PackageInfo.setMockInitialValues(
+      appName: '轻缺口·步数试用',
+      packageName: 'com.local.pure_deficit.steptrial',
+      version: '2.3.0',
+      buildNumber: '9',
+      buildSignature: '',
+    );
+    var attempted = false;
+    final service = UpdateService(
+      createClient: () {
+        attempted = true;
+        throw StateError('unexpected update check');
+      },
+    );
+    await service.check();
+    expect(service.stepTrial, isTrue);
+    expect(attempted, isFalse);
+    expect(service.unread, isFalse);
+    expect(service.error, isNull);
+  });
+
   test('静态 JSON、GitHub 回退链接和 SemVer 优先级', () async {
     var version = 'v1.2.0-rc.1';
     final service = UpdateService(

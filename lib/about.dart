@@ -55,43 +55,47 @@ class _AboutPageState extends State<AboutPage> {
                               : '当前版本 ${info.version}（构建 ${info.buildNumber}）',
                         ),
                         const SizedBox(height: 8),
-                        Text(
-                          service.busy
-                              ? '正在检查更新…'
-                              : service.error ??
-                                    (service.available
-                                        ? '发现新版本 v${latest!.version}'
-                                        : latest == null
-                                        ? '尚未检查更新'
-                                        : '当前已是最新版本'),
-                        ),
+                        if (service.stepTrial)
+                          const Text('步数试用版 · 独立账本，不接收正式版更新')
+                        else
+                          Text(
+                            service.busy
+                                ? '正在检查更新…'
+                                : service.error ??
+                                      (service.available
+                                          ? '发现新版本 v${latest!.version}'
+                                          : latest == null
+                                          ? '尚未检查更新'
+                                          : '当前已是最新版本'),
+                          ),
                         if (latest != null && latest.notes.trim().isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 12),
                             child: Text(latest.notes),
                           ),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            OutlinedButton.icon(
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('检查更新'),
-                              onPressed: service.busy
-                                  ? null
-                                  : () => run(() async {
-                                      await service.check();
-                                      await service.dismiss();
-                                    }),
-                            ),
-                            if (service.available)
-                              FilledButton.icon(
-                                icon: const Icon(Icons.download_outlined),
-                                label: const Text('前往下载'),
-                                onPressed: () =>
-                                    run(() => service.open(latest!.download)),
+                        if (!service.stepTrial)
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('检查更新'),
+                                onPressed: service.busy
+                                    ? null
+                                    : () => run(() async {
+                                        await service.check();
+                                        await service.dismiss();
+                                      }),
                               ),
-                          ],
-                        ),
+                              if (service.available)
+                                FilledButton.icon(
+                                  icon: const Icon(Icons.download_outlined),
+                                  label: const Text('前往下载'),
+                                  onPressed: () =>
+                                      run(() => service.open(latest!.download)),
+                                ),
+                            ],
+                          ),
                       ],
                     ),
                   ),

@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'steps.dart';
 import 'package:provider/provider.dart';
 import 'domain.dart';
 import 'ledger.dart';
@@ -13,10 +15,15 @@ class _HistoryPageState extends State<HistoryPage> {
   final Set<String> _expandedDates = {};
   String? selected;
   bool weights = false;
-  late final Future<List<RowData>> future;
+  late Future<List<RowData>> future;
+  (int?, String)? loaded;
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ledger = context.watch<Ledger>();
+    final day = (ledger.profile?.id, ledger.date);
+    if (loaded == day) return;
+    loaded = day;
     future = read();
   }
 
@@ -48,6 +55,15 @@ class _HistoryPageState extends State<HistoryPage> {
       );
       for (final d in days) {
         group(d).addAll(d);
+      }
+      final snapshots = await tx.query(
+        'prefs',
+        where: 'key LIKE ?',
+        whereArgs: ['walk:$id:%'],
+      );
+      for (final row in snapshots) {
+        final day = (row['key'] as String).split(':').last;
+        grouped[day]?['walk'] = jsonDecode(row['value'] as String);
       }
       for (final e in entries) {
         (group(e)['items'] as List<RowData>).add(e);
@@ -191,7 +207,17 @@ class _DayCard extends StatelessWidget {
     );
     final burn = sumCalories(groups['运动'] ?? []);
     final base = row['base'] as int?, budget = row['budget'] as int?;
-    final actual = (base ?? 0) - intake + burn;
+    final ledger = context.watch<Ledger>();
+    final current = row['date'] == ledger.date;
+    final saved = row['walk'] as Map?;
+    final steps = current ? ledger.steps.count : saved?['count'] as int?;
+    final partial = current
+        ? ledger.steps.source == StepSource.sensor
+        : saved?['source'] == 'sensor';
+    final extra = current
+        ? ledger.stepKcal
+        : netWalking(saved?['credit'] as int? ?? 0, groups['运动'] ?? []);
+    final actual = (base ?? 0) - intake + burn + extra;
     final scale = row['kg'] as num?, delta = row['delta'] as num?;
     final header = Padding(
       padding: const EdgeInsets.all(16),
@@ -238,6 +264,8 @@ class _DayCard extends StatelessWidget {
           else ...[
             const SizedBox(height: 8),
             Text('摄入 $intake kcal　运动 +$burn kcal'),
+            if (steps != null)
+              Text('${partial ? "部分" : "记录"} $steps 步 · 净修正 +$extra kcal'),
             if (meals.any(groups.containsKey) && base != null && budget != null)
               Text(
                 '估算缺口 $actual / 目标 ${base - budget} kcal · ${actual >= base - budget ? '已达成' : '未达成'}',

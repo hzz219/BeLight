@@ -156,6 +156,31 @@ class Dashboard extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   _Board(l, weight),
+                                  if (l.steps.source != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 10),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.directions_walk,
+                                            size: 18,
+                                            color: c.primary,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              l.steps.summary(
+                                                l.profile!,
+                                                l.stepKcal,
+                                              ),
+                                              style: const TextStyle(
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                       vertical: 12,
@@ -282,6 +307,8 @@ class _Board extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     final allowed = l.todayBudget;
+    final withSteps = l.steps.source != null;
+    final exerciseLabel = withSteps ? '手记运动' : '运动消耗';
     final fraction = allowed > 0
         ? l.eaten / allowed
         : l.eaten > 0
@@ -346,14 +373,16 @@ class _Board extends StatelessWidget {
                         for (final metric in [
                           ('今日预算', allowed),
                           ('已摄入', l.eaten),
-                          ('运动消耗', l.burned),
+                          (exerciseLabel, l.burned),
                         ])
                           Expanded(
                             child: _CalorieMetric(
                               metric.$1,
                               metric.$2,
-                              prefix: metric.$1 == '运动消耗' ? '+' : '',
-                              color: metric.$1 == '运动消耗' ? c.primary : ink,
+                              prefix: metric.$1 == exerciseLabel ? '+' : '',
+                              color: metric.$1 == exerciseLabel
+                                  ? c.primary
+                                  : ink,
                             ),
                           ),
                       ],
@@ -370,10 +399,11 @@ class _Board extends StatelessWidget {
               _CalorieScale(
                 budget: allowed,
                 totalBurned: l.todayTotalBurned,
+                withSteps: withSteps,
                 deficit: l.targetDeficit,
                 showBurned: () => _showDetail(
                   context,
-                  '基准消耗 ${l.baseTdee} + 运动消耗 ${l.todayExerciseKcal} = ${l.todayTotalBurned} kcal',
+                  '基准消耗 ${l.baseTdee} + $exerciseLabel ${l.todayExerciseKcal}${l.stepKcal > 0 ? ' + 步数额外消耗 ${l.stepKcal}' : ''} = ${l.todayTotalBurned} kcal',
                 ),
                 showDeficit: () => _showDetail(
                   context,
@@ -425,9 +455,11 @@ class _CalorieMetric extends StatelessWidget {
 }
 
 class _CalorieScale extends StatelessWidget {
+  final bool withSteps;
   final int budget, totalBurned, deficit;
   final VoidCallback showBurned, showDeficit;
   const _CalorieScale({
+    required this.withSteps,
     required this.budget,
     required this.totalBurned,
     required this.deficit,
@@ -447,7 +479,7 @@ class _CalorieScale extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
-      final left = '今日总消耗  $totalBurned kcal';
+      final left = '${withSteps ? '全天预计总消耗' : '今日总消耗'}  $totalBurned kcal';
       final right = '目标缺口  $deficit kcal';
       final style = DefaultTextStyle.of(context).style.merge(type(11));
       final preferred = MediaQuery.textScalerOf(context);

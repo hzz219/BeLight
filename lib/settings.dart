@@ -11,6 +11,7 @@ import 'database.dart';
 import 'entry_sheet.dart';
 import 'ledger.dart';
 import 'profiles.dart';
+import 'steps.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -56,6 +57,15 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) setState(() => error = friendly(e));
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  // A slow sensor must not prevent switching profiles or disabling steps.
+  Future<void> selectSteps(StepSource? source) async {
+    try {
+      await context.read<Ledger>().steps.select(source);
+    } catch (e) {
+      if (mounted) notice(context, friendly(e));
     }
   }
 
@@ -139,6 +149,7 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     await ledger.store.importJson(raw);
+    ledger.steps.reset();
     await ledger.reload();
     if (mounted) {
       await load();
@@ -234,6 +245,72 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ),
                       ),
+                    ]),
+                  if (ledger.profile != null)
+                    group('步数与热量', [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        secondary: const Icon(Icons.directions_walk),
+                        title: const Text('按步数调整热量'),
+                        subtitle: Text(
+                          ledger.steps.source == null
+                              ? '仅当前角色。开启后从 Health Connect 读取步数，仅保存在本机。'
+                              : '本角色 · 仅存本机\n每天 04:00 换日',
+                        ),
+                        value: ledger.steps.source != null,
+                        onChanged: busy
+                            ? null
+                            : (v) => selectSteps(v ? StepSource.health : null),
+                      ),
+                      if (ledger.steps.source != null) ...[
+                        SegmentedButton<StepSource>(
+                          segments: const [
+                            ButtonSegment(
+                              value: StepSource.health,
+                              label: Text('Health Connect'),
+                            ),
+                            ButtonSegment(
+                              value: StepSource.sensor,
+                              label: Text('手机计步器'),
+                            ),
+                          ],
+                          selected: {ledger.steps.source!},
+                          onSelectionChanged: busy
+                              ? null
+                              : (s) => selectSteps(s.single),
+                        ),
+                        if (ledger.steps.connected)
+                          Text(
+                            ledger.steps.source == StepSource.sensor
+                                ? '已连接手机计步器'
+                                : '已连接 Health Connect',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: colors.primary,
+                            ),
+                          ),
+                        Text(
+                          ledger.steps.summary(
+                            ledger.profile!,
+                            ledger.stepKcal,
+                          ),
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        if (ledger.steps.source == StepSource.sensor)
+                          const Text('仅统计同日两次读数间的差值，可能少计。换日或重启后重新计步。'),
+                        Text(
+                          '日常活动已含 ${formatSteps(includedSteps(ledger.profile!))} 步。超出部分扣除可能重叠的手记运动后，每天最多计入 450 kcal。',
+                        ),
+                        const Text('关闭会清除当日步数。可在系统设置中撤销权限。'),
+                        TextButton.icon(
+                          onPressed: ledger.steps.busy
+                              ? null
+                              : () => ledger.steps.refresh(ask: true),
+                          icon: const Icon(Icons.refresh),
+                          label: Text(
+                            ledger.steps.needsPermission ? '重新授权' : '刷新步数',
+                          ),
+                        ),
+                      ],
                     ]),
                   Card(
                     color: colors.primaryContainer,

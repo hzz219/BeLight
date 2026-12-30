@@ -14,18 +14,32 @@ class _Store extends Fake implements LocalDb {
 }
 
 class _Apis extends Fake implements ApiStore {
+  bool empty = false;
+  (String?, String, String, String, String)? saved;
+  @override
+  Future<void> save({
+    String? id,
+    required String name,
+    required String baseUrl,
+    required String modelName,
+    required String key,
+  }) async {
+    saved = (id, name, baseUrl, modelName, key);
+  }
+
   int clears = 0;
   String current = '今日接口';
   @override
   Future<List<ApiProvider>> list() async => [
-    for (final name in ['今日接口', '历史接口'])
-      ApiProvider.fromRow({
-        'id': name,
-        'name': name,
-        'base_url': 'https://private.example/v1/secret-path',
-        'model_name': '示例模型',
-        'is_active': name == current ? 1 : 0,
-      }),
+    if (!empty)
+      for (final name in ['今日接口', '历史接口'])
+        ApiProvider.fromRow({
+          'id': name,
+          'name': name,
+          'base_url': 'https://private.example/v1/secret-path',
+          'model_name': '示例模型',
+          'is_active': name == current ? 1 : 0,
+        }),
   ];
   @override
   Future<void> activate(String id) async => current = id;
@@ -78,6 +92,95 @@ class _Usage extends Fake implements ApiProviderUsage {
 }
 
 void main() {
+  testWidgets('320 宽首用智谱，空密钥拦截，换源隔离，可改模型并保存', (t) async {
+    t.view.physicalSize = const Size(320, 640);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final store = _Store();
+    store.apis.empty = true;
+    await t.pumpWidget(
+      ChangeNotifierProvider<Ledger>.value(
+        value: Ledger(store),
+        child: MaterialApp(theme: Style.calm.theme, home: const SettingsPage()),
+      ),
+    );
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.ensureVisible(f);
+      await t.pumpAndSettle();
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.text('添加 API'));
+    final chip = find.widgetWithText(ActionChip, '智谱');
+    final fields = find.byType(TextFormField);
+    String value(int i) =>
+        t.widget<TextFormField>(fields.at(i)).controller!.text;
+    await t.enterText(fields.at(2), 'synthetic');
+    await tap(chip);
+    expect(value(2), 'synthetic');
+    expect(value(0), '智谱');
+    expect(value(1), 'https://open.bigmodel.cn/api/paas/v4');
+    expect(value(3), 'glm-4.6v-flash');
+    expect(store.apis.saved, isNull);
+    await tap(find.text('OpenAI'));
+    expect(value(2), isEmpty);
+    await tap(chip);
+    final save = find.text('保存并启用');
+    await tap(save);
+    expect(find.text('请填写 API Key'), findsOneWidget);
+    await t.enterText(fields.at(2), 'synthetic');
+    await t.enterText(fields.at(1), 'https://open.bigmodel.cn/other');
+    expect(value(2), isEmpty);
+    await tap(chip);
+    await t.enterText(fields.at(2), 'synthetic');
+    await t.enterText(fields.at(3), 'custom-vision');
+    await tap(save);
+    expect(store.apis.saved, (
+      null,
+      '智谱',
+      'https://open.bigmodel.cn/api/paas/v4',
+      'custom-vision',
+      'synthetic',
+    ));
+    expect(find.text('添加 API'), findsOneWidget);
+  });
+
+  testWidgets('编辑智谱同地址不丢密钥，保存不切换已有账号', (t) async {
+    final store = _Store();
+    final p = ApiProvider.fromRow({
+      'id': 'edited',
+      'name': '自定义名称',
+      'base_url': 'https://open.bigmodel.cn/api/paas/v4/chat/completions/',
+      'model_name': 'old',
+      'is_active': 0,
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: ApiProviderForm(
+          store: store,
+          provider: p,
+          initialKey: 'synthetic',
+        ),
+      ),
+    );
+    await t.tap(find.text('智谱'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('保存配置'));
+    await t.tap(find.text('保存配置'));
+    await t.pumpAndSettle();
+    expect(store.apis.saved, (
+      'edited',
+      '自定义名称',
+      'https://open.bigmodel.cn/api/paas/v4',
+      'glm-4.6v-flash',
+      'synthetic',
+    ));
+    expect(store.apis.current, '今日接口');
+  });
+
   testWidgets('窄屏设置卡片隐藏地址细节；可独立编辑、启用其他接口', (t) async {
     t.view.physicalSize = const Size(320, 800);
     t.view.devicePixelRatio = 1;

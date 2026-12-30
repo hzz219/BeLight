@@ -56,6 +56,9 @@ class PhotoService {
 }
 
 class ApiConfig {
+  static const bigModelBase = 'https://open.bigmodel.cn/api/paas/v4';
+  static const bigModelVision = 'glm-4.6v-flash';
+
   final String base, key, model;
   const ApiConfig(this.base, this.key, this.model);
   Uri get endpoint {
@@ -345,6 +348,9 @@ class AiService {
         : jsonEncode({'状态快照': snapshot, '用户输入': note});
     final payload = {
       'model': cfg.model.trim(),
+      if (endpoint.toString() == '${ApiConfig.bigModelBase}/chat/completions' &&
+          cfg.model.trim() == ApiConfig.bigModelVision)
+        'thinking': {'type': 'disabled'},
       'messages': [
         {'role': 'system', 'content': instruction},
         {

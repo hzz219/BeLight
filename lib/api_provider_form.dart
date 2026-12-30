@@ -8,11 +8,13 @@ class ApiProviderForm extends StatefulWidget {
   final LocalDb store;
   final ApiProvider? provider;
   final String initialKey;
+  final bool firstProvider;
   const ApiProviderForm({
     super.key,
     required this.store,
     this.provider,
     this.initialKey = '',
+    this.firstProvider = false,
   });
 
   @override
@@ -23,6 +25,7 @@ class _ApiProviderFormState extends State<ApiProviderForm> {
   static const presets = {
     'OpenAI': ('https://api.openai.com/v1', 'gpt-4o-mini'),
     'DeepSeek': ('https://api.deepseek.com/v1', 'deepseek-flash'),
+    '智谱': (ApiConfig.bigModelBase, ApiConfig.bigModelVision),
     '通义千问': ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'),
     'Gemini': (
       'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -48,9 +51,7 @@ class _ApiProviderFormState extends State<ApiProviderForm> {
 
   void applyPreset(String label) {
     final (base, modelName) = presets[label]!;
-    if (!sameServer(url.text, base)) {
-      apiKey.clear();
-    }
+    protectExistingKey(base);
     if (name.text.trim().isEmpty || presets.containsKey(name.text)) {
       name.text = label;
     }
@@ -58,20 +59,22 @@ class _ApiProviderFormState extends State<ApiProviderForm> {
     model.text = modelName;
   }
 
-  void protectExistingKey(String base) {
-    final previous = widget.provider?.baseUrl;
-    if (previous == null || apiKey.text != widget.initialKey) return;
-    if (!sameServer(previous, base)) {
-      apiKey.clear();
-    }
-  }
+  late String keyBase = widget.provider?.baseUrl ?? '';
 
-  bool sameServer(String first, String second) {
-    final a = Uri.tryParse(first), b = Uri.tryParse(second);
-    return a != null &&
-        b != null &&
-        a.scheme == b.scheme &&
-        a.authority == b.authority;
+  void protectExistingKey(String base) {
+    final previous = keyBase;
+    keyBase = base.trim();
+    if (apiKey.text.isEmpty || previous.isEmpty) return;
+    try {
+      if (ApiConfig(previous, '', '').endpoint ==
+          ApiConfig(base, '', '').endpoint) {
+        return;
+      }
+    } on FormatException {
+      // An incomplete edited address cannot be trusted with the previous key.
+    }
+    apiKey.clear();
+    setState(() => visible = false);
   }
 
   Future<void> save() async {
@@ -197,7 +200,13 @@ class _ApiProviderFormState extends State<ApiProviderForm> {
                   const SizedBox(height: 20),
                   FilledButton(
                     onPressed: saving ? null : save,
-                    child: Text(saving ? '正在保存…' : '保存配置'),
+                    child: Text(
+                      saving
+                          ? '正在保存…'
+                          : widget.firstProvider
+                          ? '保存并启用'
+                          : '保存配置',
+                    ),
                   ),
                 ],
               ),

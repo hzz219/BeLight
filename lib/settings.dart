@@ -95,13 +95,19 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> edit([ApiProvider? provider]) async {
     final db = store;
-    final key = provider == null ? '' : await db.apis.keyFor(provider.id);
+    final key = provider == null
+        ? ''
+        : await db.apis.keyFor(provider.id, baseUrl: provider.baseUrl);
     if (!mounted) return;
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            ApiProviderForm(store: db, provider: provider, initialKey: key),
+        builder: (_) => ApiProviderForm(
+          store: db,
+          provider: provider,
+          initialKey: key,
+          firstProvider: provider == null && providers.isEmpty,
+        ),
       ),
     );
     if (mounted && changed == true) {
@@ -162,14 +168,19 @@ class _SettingsPageState extends State<SettingsPage> {
     final result = await files.invokeMethod<bool>('export', {
       'text': await store.exportJson(),
     });
-    if (result == true && mounted) notice(context, '已导出 JSON 备份');
+    if (result == true && mounted) notice(context, '已导出 JSON 备份，不含 API Key');
   }
 
   Future<void> restore() async {
     final ledger = context.read<Ledger>();
     final raw = await files.invokeMethod<String>('import');
     if (raw == null || !mounted) return;
-    if (!await confirm(context, '恢复本地备份', '恢复后，备份中的角色、体重和记录将替换当前数据。', '恢复')) {
+    if (!await confirm(
+      context,
+      '恢复本地备份',
+      '角色、体重和记录将被替换。本机 API 配置和密钥保留，新设备需重新填写 API Key。',
+      '恢复',
+    )) {
       return;
     }
     await TablePermission.resetAll();
@@ -526,7 +537,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   group('本地备份', [
                     const Text(
-                      'JSON 备份包含所有角色和记录。API Key 单独保存在设备安全存储中。',
+                      'JSON 包含所有角色和记录，不含 API Key。导入保留本机 API 配置和密钥，新设备需重新填写。',
                       style: TextStyle(fontSize: 13),
                     ),
                     Wrap(

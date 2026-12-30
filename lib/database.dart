@@ -391,7 +391,7 @@ class LocalDb {
       data[t] = await tx.query(
         t,
         where: t == 'prefs'
-            ? "key IN ('active','model','url','board_page') OR key GLOB 'table_basis:*'"
+            ? "key IN ('active','board_page') OR key GLOB 'table_basis:*'"
             : null,
       );
     }
@@ -525,8 +525,12 @@ class LocalDb {
           if (t == 'meal_logs' || t == 'exercise_logs') {
             DateTime.parse(row['created'] as String);
           }
+          // Legacy backups may contain service settings. Never import them.
+          if (t == 'prefs' && const {'url', 'model'}.contains(row['key'])) {
+            continue;
+          }
           if (t == 'prefs' &&
-              !{'active', 'url', 'model', 'board_page'}.contains(row['key']) &&
+              !{'active', 'board_page'}.contains(row['key']) &&
               !_basisKey.hasMatch(row['key'] as String)) {
             throw const FormatException('无法识别的设置');
           }

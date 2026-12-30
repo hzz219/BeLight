@@ -6,7 +6,7 @@ import 'ai.dart';
 import 'domain.dart';
 
 class PendingAiDraft {
-  final int owner;
+  final int owner, session;
   final DateTime createdAt;
   final String mode, noteText, selectedMealType;
   final String? adviceContext, lockedMealType;
@@ -15,6 +15,7 @@ class PendingAiDraft {
   final List<RowData> items;
   PendingAiDraft({
     required this.owner,
+    this.session = 0,
     required this.createdAt,
     required this.mode,
     required this.noteText,
@@ -49,6 +50,7 @@ class PendingAiDraft {
   String get summary => items.map((r) => r['name']).join('、');
   Map<String, Object?> toJson() => {
     'owner': owner,
+    'session': session,
     'createdAt': createdAt.toUtc().toIso8601String(),
     'mode': mode,
     'imagePaths': imagePaths,
@@ -81,6 +83,7 @@ class PendingAiDraft {
     final consult = d['consultResult'] as Map;
     return PendingAiDraft(
       owner: d['owner'] as int,
+      session: d['session'] as int? ?? 0,
       createdAt: DateTime.parse(d['createdAt'] as String),
       mode: mode,
       noteText: d['noteText'] as String,

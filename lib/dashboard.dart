@@ -2,11 +2,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'slide_deck.dart';
 import 'motion.dart';
+import 'table_panel.dart';
 import 'entry_sheet.dart' show itemDialog, confirm, openComposer, notice;
 import 'package:provider/provider.dart';
 import 'domain.dart';
 import 'ledger.dart';
-import 'theme.dart';
+import 'settings.dart';
 
 typedef OpenEntry = void Function({bool consult, bool photo, String? category});
 const ink = Color(0xff171c1f);
@@ -61,7 +62,6 @@ Widget pill(Widget child, Color color, {double x = 8, double y = 2}) =>
 class Dashboard extends StatelessWidget {
   final VoidCallback settings, history, weight, refresh;
   final ValueChanged<String> details;
-  final ValueChanged<Style> styleChanged;
   final OpenEntry openEntry;
   final String advice;
   final bool busy;
@@ -72,7 +72,6 @@ class Dashboard extends StatelessWidget {
     required this.weight,
     required this.refresh,
     required this.details,
-    required this.styleChanged,
     required this.openEntry,
     required this.advice,
     required this.busy,
@@ -80,6 +79,15 @@ class Dashboard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = context.watch<Ledger>(), c = Theme.of(context).colorScheme;
+
+    final large = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final actions = Row(
+      children: [
+        Expanded(child: _ActionCard(true, openEntry)),
+        const SizedBox(width: 8),
+        Expanded(child: _ActionCard(false, openEntry)),
+      ],
+    );
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -87,191 +95,22 @@ class Dashboard extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 448),
             child: AmbientBackground(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                child: Column(
-                  children: [
-                    Row(
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    final docked = bounds.maxHeight >= 460 && !large;
+                    return Column(
                       children: [
                         Expanded(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Row(
-                              children: [
-                                label('今日风格', size: 11),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: surface(radius: 99),
-                                  child: Row(
-                                    children: [
-                                      for (final mode in Style.values)
-                                        InkWell(
-                                          onTap: () => styleChanged(mode),
-                                          borderRadius: BorderRadius.circular(
-                                            32,
-                                          ),
-                                          child: pill(
-                                            label(
-                                              mode.label,
-                                              size: 11,
-                                              color: mode == l.style
-                                                  ? Colors.white
-                                                  : ink,
-                                            ),
-                                            mode == l.style
-                                                ? c.primary
-                                                : Colors.transparent,
-                                            x: 9,
-                                            y: 5,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
+                          child: Overscroll3DTilt(
+                            axis: Axis.vertical,
+                            child: _content(context, l, c, docked, actions),
                           ),
                         ),
-                        _icon('历史日历', Icons.calendar_month_outlined, history),
-                        _icon('设置', Icons.settings_outlined, settings),
+                        if (docked) ...[const SizedBox(height: 6), actions],
                       ],
-                    ),
-                    const SizedBox(height: 12),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, box) => Overscroll3DTilt(
-                          axis: Axis.vertical,
-                          child: SingleChildScrollView(
-                            physics: const BouncingScrollPhysics(
-                              parent: AlwaysScrollableScrollPhysics(),
-                            ),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minHeight: box.maxHeight,
-                              ),
-                              child: Column(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _Board(l, weight),
-                                  if (l.steps.source != null)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 10),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            Icons.directions_walk,
-                                            size: 18,
-                                            color: c.primary,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              l.steps.summary(
-                                                l.profile!,
-                                                l.stepKcal,
-                                              ),
-                                              style: const TextStyle(
-                                                fontSize: 13,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 12,
-                                    ),
-                                    child: _Records(l, details, openEntry),
-                                  ),
-                                  Container(
-                                    decoration: surface(
-                                      border: c.primary.withValues(alpha: .36),
-                                    ),
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      8,
-                                      12,
-                                      12,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Icon(
-                                              Icons.auto_awesome,
-                                              size: 16,
-                                              color: c.primary,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: label(
-                                                'AI 实时建议',
-                                                size: 15,
-                                                bold: true,
-                                              ),
-                                            ),
-                                            IconButton(
-                                              tooltip: '刷新建议',
-                                              onPressed: busy ? null : refresh,
-                                              constraints:
-                                                  const BoxConstraints.tightFor(
-                                                    width: 30,
-                                                    height: 30,
-                                                  ),
-                                              padding: EdgeInsets.zero,
-                                              icon: busy
-                                                  ? const SizedBox.square(
-                                                      dimension: 14,
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                            strokeWidth: 2,
-                                                          ),
-                                                    )
-                                                  : const Icon(
-                                                      Icons.refresh,
-                                                      size: 18,
-                                                    ),
-                                            ),
-                                          ],
-                                        ),
-                                        Text(
-                                          advice,
-                                          style: type(
-                                            13,
-                                            color: const Color(0xff414752),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
-                      child: l.pendingDraft == null
-                          ? const SizedBox.shrink()
-                          : _DraftBar(l),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(child: _ActionCard(true, openEntry)),
-                        const SizedBox(width: 8),
-                        Expanded(child: _ActionCard(false, openEntry)),
-                      ],
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -281,15 +120,125 @@ class Dashboard extends StatelessWidget {
     );
   }
 
-  Widget _icon(String name, IconData icon, VoidCallback tap) => IconButton(
-    tooltip: name,
-    style: IconButton.styleFrom(
-      backgroundColor: Colors.white.withValues(alpha: .8),
+  Widget _content(
+    BuildContext context,
+    Ledger l,
+    ColorScheme c,
+    bool docked,
+    Widget actions,
+  ) => SingleChildScrollView(
+    key: ValueKey((l.profile!.id, l.date)),
+    physics: const BouncingScrollPhysics(
+      parent: AlwaysScrollableScrollPhysics(),
     ),
-    onPressed: tap,
-    icon: Icon(icon, size: 18),
-    constraints: const BoxConstraints.tightFor(width: 34, height: 36),
-    padding: EdgeInsets.zero,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  children: [
+                    label('今日活动', color: c.onSurfaceVariant),
+                    const SizedBox(width: 8),
+                    label(
+                      l.style.label,
+                      size: 16,
+                      color: c.primary,
+                      bold: true,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '历史日历',
+              style: IconButton.styleFrom(
+                backgroundColor: c.surface.withValues(alpha: .8),
+              ),
+              iconSize: 18,
+              constraints: const BoxConstraints.tightFor(width: 34, height: 36),
+              padding: EdgeInsets.zero,
+              onPressed: history,
+              icon: const Icon(Icons.calendar_month_outlined),
+            ),
+            IconButton(
+              tooltip: '设置',
+              style: IconButton.styleFrom(
+                backgroundColor: c.surface.withValues(alpha: .8),
+              ),
+              iconSize: 18,
+              constraints: const BoxConstraints.tightFor(width: 34, height: 36),
+              padding: EdgeInsets.zero,
+              onPressed: settings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
+          ],
+        ),
+        if (l.pendingDraft != null) _DraftBar(l),
+        const SizedBox(height: 6),
+        _Board(l, weight),
+        if (l.steps.count == null)
+          const SizedBox(height: 12)
+        else
+          InkWell(
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const SettingsPage(stepsOnly: true),
+              ),
+            ),
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.directions_walk, size: 18, color: c.primary),
+                  const SizedBox(width: 6),
+                  label('今日${l.steps.count}步', color: c.onSurface),
+                ],
+              ),
+            ),
+          ),
+        if (!docked) ...[actions, const SizedBox(height: 10)],
+        _Records(l, details, openEntry),
+        const SizedBox(height: 10),
+        Container(
+          decoration: surface(
+            color: c.surface,
+            border: c.primary.withValues(alpha: .36),
+          ),
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.auto_awesome, size: 16, color: c.primary),
+                  const SizedBox(width: 6),
+                  Expanded(child: label('AI 实时建议', size: 15, bold: true)),
+                  IconButton(
+                    tooltip: '刷新建议',
+                    onPressed: busy ? null : refresh,
+                    icon: busy
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh, size: 20),
+                  ),
+                ],
+              ),
+              Text(advice, style: type(13, color: c.onSurfaceVariant)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+    ),
   );
 }
 
@@ -307,19 +256,27 @@ class _Board extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     final allowed = l.todayBudget;
-    final withSteps = l.steps.source != null;
+    final withSteps = l.steps.active;
     final exerciseLabel = withSteps ? '手记运动' : '运动消耗';
+    final preview = l.estimatedKcal > 0;
+    final used = l.eaten + l.estimatedKcal;
+    final remaining = l.previewRemaining;
+    final scale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(14) / 14,
+    );
     final fraction = allowed > 0
-        ? l.eaten / allowed
-        : l.eaten > 0
+        ? used / allowed
+        : used > 0
         ? 1.0
         : 0.0;
     return Container(
-      decoration: surface(),
+      decoration: surface(color: c.surface),
       padding: const EdgeInsets.all(12),
       child: SlideDeck(
         name: '顶部看板',
-        height: 188 * math.max(1, MediaQuery.textScalerOf(context).scale(1)),
+        height: 188 * scale,
+        fitPage: true,
         initialPage: l.boardPage,
         onChanged: l.rememberBoard,
         pages: [
@@ -334,38 +291,56 @@ class _Board extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FittedBox(
-                            alignment: Alignment.centerLeft,
-                            fit: BoxFit.scaleDown,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
-                              children: [
-                                label('剩余可吃', color: c.primary, bold: true),
-                                const SizedBox(width: 4),
-                                RollingCalories(
-                                  l.remainingKcal,
-                                  fire: l.style == Style.fire,
-                                  style: type(
-                                    32,
-                                    numeric: true,
-                                    color: c.primary,
-                                    weight: FontWeight.w800,
-                                  ),
-                                ),
-                                label(' kcal', color: c.primary),
-                              ],
+                    SizedBox(
+                      height: 56 * scale,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: FittedBox(
+                              alignment: Alignment.centerLeft,
+                              fit: BoxFit.scaleDown,
+                              child: label(
+                                '${remaining < 0 ? '已超出' : '剩余可吃'}${preview ? '约' : ''}',
+                                size: 16,
+                                color: c.primary,
+                                bold: true,
+                              ),
                             ),
                           ),
-                        ),
-                        pill(
-                          label(l.style.badge, size: 11, color: Colors.white),
-                          c.primary,
-                        ),
-                      ],
+                          if (preview)
+                            IconButton(
+                              tooltip: '预算与暂估明细',
+                              onPressed: () => showTableBudget(context, l),
+                              icon: const Icon(Icons.info_outline, size: 18),
+                            ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            flex: 3,
+                            child: FittedBox(
+                              alignment: Alignment.centerRight,
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.baseline,
+                                textBaseline: TextBaseline.alphabetic,
+                                children: [
+                                  RollingCalories(
+                                    remaining.abs(),
+                                    style: type(
+                                      48,
+                                      numeric: true,
+                                      color: c.primary,
+                                      weight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  label('kcal', size: 12, color: c.primary),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const Divider(height: 12),
                     Row(
@@ -382,7 +357,7 @@ class _Board extends StatelessWidget {
                               prefix: metric.$1 == exerciseLabel ? '+' : '',
                               color: metric.$1 == exerciseLabel
                                   ? c.primary
-                                  : ink,
+                                  : c.onSurface,
                             ),
                           ),
                       ],
@@ -390,11 +365,11 @@ class _Board extends StatelessWidget {
                   ],
                 ),
               ),
-              const Spacer(),
+              const SizedBox(height: 8),
               AnimatedCalorieBar(
                 fraction: fraction,
                 mode: l.style,
-                warning: l.eaten > allowed,
+                warning: used > allowed,
               ),
               _CalorieScale(
                 budget: allowed,
@@ -472,7 +447,10 @@ class _CalorieScale extends StatelessWidget {
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: caption,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 20),
+        child: caption,
+      ),
     ),
   );
 
@@ -488,6 +466,23 @@ class _CalorieScale extends StatelessWidget {
         textDirection: Directionality.of(context),
         textScaler: preferred,
       );
+      if (preferred.scale(14) > 18.2) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('0', style: style),
+                Text('$budget kcal', style: style),
+              ],
+            ),
+            const SizedBox(height: 6),
+            detail(Text(left, style: style), showBurned),
+            detail(Text(right, style: style), showDeficit),
+          ],
+        );
+      }
       // Fit the four captions as one type size, keeping the row gap in logical pixels.
       final available = math.max(0.0, bounds.maxWidth - 8);
       final scaler = textWidth > available
@@ -549,7 +544,10 @@ class _Ends extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [label(left, size: 11), label(right, size: 11)],
+    children: [
+      Flexible(child: label(left, size: 11)),
+      Flexible(child: label(right, size: 11)),
+    ],
   );
 }
 
@@ -604,13 +602,12 @@ class _WeightBoard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    pill(
-                      label(
+                    Flexible(
+                      child: label(
                         '${lost >= 0 ? '已减' : '已增'} ${lost.abs().toStringAsFixed(1)} kg',
                         size: 11,
                         color: c.primary,
                       ),
-                      Colors.white,
                     ),
                   ],
                 ),
@@ -628,7 +625,8 @@ class _WeightBoard extends StatelessWidget {
             ),
           ),
         ),
-        Expanded(
+        Padding(
+          padding: const EdgeInsets.only(top: 14),
           child: Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -636,7 +634,7 @@ class _WeightBoard extends StatelessWidget {
                 Align(
                   alignment: Alignment(time * 2 - 1, 0),
                   child: pill(
-                    label('Day ${l.dayNumber}', size: 10, color: Colors.white),
+                    label('第 ${l.dayNumber} 天', size: 10, color: c.onPrimary),
                     c.primary,
                     x: 6,
                     y: 1,
@@ -645,7 +643,7 @@ class _WeightBoard extends StatelessWidget {
                 const SizedBox(height: 4),
                 _Track(time, colors: [c.primaryContainer, c.primary]),
                 const SizedBox(height: 4),
-                _Ends('Day 1', 'Day ${p.days}'),
+                _Ends('第 1 天', '第 ${p.days} 天'),
               ],
             ),
           ),
@@ -668,13 +666,19 @@ class _Meal extends StatelessWidget {
     final warning =
         items.any((i) => i['warning'] == 1) ||
         sumCalories(items) > l.todayBudget;
-    const muted = Color(0xff414752);
+    final muted = c.onSurfaceVariant;
     final latest = latestMealComment(items);
-    final comment = latest.isEmpty ? '已记入今日饮食' : latest;
+    final comment = latest.isEmpty
+        ? '已记入今日${meal == '运动' ? '运动' : '饮食'}'
+        : latest;
     final fill = empty
-        ? const Color(0xfff0f4f8)
+        ? c.brightness == Brightness.dark
+              ? c.surfaceContainerHigh
+              : const Color(0xfff0f4f8)
         : warning
-        ? const Color(0xffffeee2)
+        ? c.brightness == Brightness.dark
+              ? c.errorContainer
+              : const Color(0xffffeee2)
         : c.primaryContainer;
     return InkWell(
       onTap: tap,
@@ -735,7 +739,7 @@ class _Meal extends StatelessWidget {
                           String.fromCharCodes(comment.runes.take(15)),
                           style: type(
                             11,
-                            color: warning ? const Color(0xff8b4c00) : muted,
+                            color: warning ? c.onErrorContainer : muted,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -761,10 +765,13 @@ class _ActionCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: surface(
+        color: c.surface,
         gradient: consult
             ? null
             : LinearGradient(
-                colors: [c.secondary, c.primary],
+                colors: c.brightness == Brightness.dark
+                    ? [c.secondaryContainer, c.primaryContainer]
+                    : [c.secondary, c.primary],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
@@ -772,11 +779,33 @@ class _ActionCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          label(
-            consult ? '我想要吃 / 做' : '我吃了 / 做了',
-            size: 15,
-            color: consult ? ink : Colors.white,
-            bold: true,
+          LayoutBuilder(
+            builder: (context, box) {
+              final style = type(
+                15,
+                weight: FontWeight.w700,
+                color: consult ? c.onSurface : Colors.white,
+              );
+              final scaler = MediaQuery.textScalerOf(context);
+              final width = TextPainter.computeWidth(
+                text: TextSpan(
+                  text: '我吃了 / 做了',
+                  style: DefaultTextStyle.of(context).style.merge(style),
+                ),
+                textDirection: Directionality.of(context),
+                textScaler: scaler,
+              );
+              return Text(
+                consult ? '我想吃 / 做' : '我吃了 / 做了',
+                style: style,
+                maxLines: 1,
+                textScaler: width <= box.maxWidth
+                    ? scaler
+                    : TextScaler.linear(
+                        scaler.scale(15) / 15 * (box.maxWidth - 1) / width,
+                      ),
+              );
+            },
           ),
           const SizedBox(height: 8),
           Row(
@@ -810,7 +839,16 @@ class _ActionCard extends StatelessWidget {
                                 size: 15,
                               ),
                               const SizedBox(width: 4),
-                              label(photo ? '拍照' : '文字', color: fg, bold: true),
+                              Text(
+                                photo ? '拍照' : '文字',
+                                style: type(
+                                  13,
+                                  color: fg,
+                                  weight: FontWeight.w700,
+                                ),
+                                semanticsLabel:
+                                    '${consult ? '只咨询' : '个人记录'}，${photo ? '拍照' : '文字'}',
+                              ),
                             ],
                           ),
                         ),
@@ -837,10 +875,37 @@ class _Records extends StatelessWidget {
     final exercise = l.forMeal('运动'), snacks = l.forMeal('零食');
     final c = Theme.of(context).colorScheme;
     final snackCount = snacks.map((row) => row['created']).toSet().length;
-    final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
+    final scale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(14) / 14,
+    );
+    if (scale > 1.3) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final m in categories)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _Meal(
+                m,
+                l,
+                () => l.forMeal(m).isEmpty ? open(category: m) : details(m),
+              ),
+            ),
+          TextButton(
+            onPressed: () => open(category: '零食'),
+            child: const Text('添加零食'),
+          ),
+          TextButton(
+            onPressed: () => open(category: '运动'),
+            child: const Text('添加运动'),
+          ),
+        ],
+      );
+    }
     return SlideDeck(
       name: '今日记录',
-      height: (286 + (exercise.isEmpty ? 0 : 40)) * scale,
+      height: (286 + (exercise.isEmpty ? 0 : 54)) * scale,
       pages: [
         Column(
           children: [
@@ -898,7 +963,8 @@ class _Records extends StatelessWidget {
                 onTap: () => details('运动'),
                 borderRadius: BorderRadius.circular(99),
                 child: Container(
-                  decoration: surface(radius: 99),
+                  constraints: const BoxConstraints(minHeight: 48),
+                  decoration: surface(radius: 99, color: c.surface),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 8,
@@ -923,7 +989,7 @@ class _Records extends StatelessWidget {
           ],
         ),
         Container(
-          decoration: surface(),
+          decoration: surface(color: c.surface),
           padding: const EdgeInsets.all(12),
           child: Column(
             children: [
@@ -1105,7 +1171,7 @@ class _DraftBar extends StatelessWidget {
           ),
           IconButton(
             tooltip: '清除草稿',
-            visualDensity: VisualDensity.compact,
+
             icon: const Icon(Icons.close, size: 16),
             onPressed: () async {
               try {

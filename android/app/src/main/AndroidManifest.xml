@@ -6,13 +6,32 @@
     <uses-sdk tools:overrideLibrary="androidx.health.connect.client"/>
     <uses-permission android:name="android.permission.health.READ_STEPS"/>
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
+    <uses-permission android:name="miui.permission.READ_STEPS"/>
+    <uses-permission android:name="com.vivo.assistant.StepProvider"/>
     <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:allowBackup="false"
         android:label="轻缺口"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <service android:name=".StepNotificationService"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+            <meta-data android:name="android.service.notification.default_autobind_listenerservice"
+                android:value="false"/>
+        </service>
+        <service android:name=".ContinuousStepService" android:exported="false"
+            android:foregroundServiceType="health"/>
         <service android:name="androidx.health.platform.client.impl.sdkservice.HealthDataSdkService"
             android:enabled="@bool/supports_health_connect" tools:replace="android:enabled"/>
+        <activity android:name=".TableCameraActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
         <activity android:name=".StepPrivacyActivity" android:exported="true">
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"/>
@@ -60,6 +79,12 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <package android:name="com.huawei.health"/>
+        <package android:name="com.vivo.health"/>
+        <package android:name="com.hihonor.health"/>
+        <package android:name="com.sec.android.app.shealth"/>
+        <provider android:authorities="com.miui.providers.steps"/>
+        <provider android:authorities="com.vivo.assistant.step.provider"/>
         <package android:name="com.google.android.apps.healthdata"/>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

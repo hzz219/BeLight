@@ -16,7 +16,10 @@ import 'package:pure_deficit/database.dart';
 import 'package:pure_deficit/domain.dart';
 import 'package:pure_deficit/ledger.dart';
 import 'package:pure_deficit/main.dart';
-import 'package:pure_deficit/theme.dart';
+
+// Distinct mock replies let us check cache order without introducing
+// numbers, which are intentionally excluded from AI advice.
+String _tag(int index) => String.fromCharCode(64 + index);
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -48,9 +51,9 @@ void main() {
         await slowReply.future;
       }
       final reply = mode == 'refresh_advice'
-          ? {'advice': '风格建议 $sequence'}
+          ? {'advice': '风格建议 ${_tag(sequence)}'}
           : {
-              'next_meal_advice': '记账建议 $sequence',
+              'next_meal_advice': '记账建议 ${_tag(sequence)}',
               'items': [
                 {'name': '鸡蛋', 'kcal': 70},
               ],
@@ -123,7 +126,7 @@ void main() {
 
     await l.reload();
     await l.checkDate();
-    expect(l.visibleAdvice, '风格建议 1');
+    expect(l.visibleAdvice, '风格建议 A');
     await counts(1);
     await t.pumpWidget(
       ChangeNotifierProvider<Ledger>.value(
@@ -153,15 +156,18 @@ void main() {
       expect(l.adviceBusy, isFalse);
     }
 
-    await l.setStyle(Style.fire);
-    await l.setStyle(Style.calm);
-    await l.setStyle(Style.light);
+    await l.steps.correct(10000, l.steps.binding, now);
+    await l.steps.correct(5000, l.steps.binding, now);
+    await l.steps.correct(0, l.steps.binding, now);
     await counts(1);
-    await l.setStyle(Style.fire);
+    await l.steps.correct(10000, l.steps.binding, now);
+    await t.pump(const Duration(seconds: 2));
+    await counts(1);
+    await l.checkDate();
     await settled();
-    expect(l.visibleAdvice, '风格建议 2');
-    await l.setStyle(Style.light);
-    expect(l.visibleAdvice, '风格建议 1');
+    expect(l.visibleAdvice, '风格建议 B');
+    await l.steps.correct(0, l.steps.binding, now);
+    expect(l.visibleAdvice, '风格建议 A');
     await l.add(
       [
         {'name': '米饭', 'kcal': 100},

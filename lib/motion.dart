@@ -167,17 +167,15 @@ class RollingCalories extends StatelessWidget {
   final int value;
   final TextStyle style;
   final String prefix;
-  final bool fire;
   const RollingCalories(
     this.value, {
     super.key,
     required this.style,
     this.prefix = '',
-    this.fire = false,
   });
   @override
   Widget build(BuildContext context) {
-    final digits = TweenAnimationBuilder<double>(
+    return TweenAnimationBuilder<double>(
       tween: Tween<double>(end: value.toDouble()),
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -187,32 +185,6 @@ class RollingCalories extends StatelessWidget {
         '$prefix${n.round()}',
         style: style.copyWith(
           fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-    );
-    if (!fire) return digits;
-    return RepaintBoundary(
-      child: _Loop(
-        const Duration(seconds: 3),
-        (clock) => AnimatedBuilder(
-          animation: clock,
-          child: digits,
-          builder: (_, child) {
-            final slide = math.sin(clock.value * 2 * math.pi) * .38;
-            return ShaderMask(
-              blendMode: BlendMode.srcIn,
-              shaderCallback: (r) => LinearGradient(
-                begin: Alignment(-.3, 1 + slide),
-                end: Alignment(.3, -1 + slide),
-                colors: const [
-                  Color(0xffd62d0c),
-                  Color(0xffff5e3a),
-                  Color(0xffffb800),
-                ],
-              ).createShader(r),
-              child: child,
-            );
-          },
         ),
       ),
     );

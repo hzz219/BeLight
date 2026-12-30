@@ -16,33 +16,6 @@ import 'package:pure_deficit/domain.dart';
 import 'package:pure_deficit/entry_sheet.dart';
 import 'package:pure_deficit/ledger.dart';
 
-class TestLedger extends Ledger {
-  TestLedger(super.store);
-  int requests = 0;
-  Completer<Estimate>? waiting;
-  @override
-  Future<Estimate> estimate(
-    String mode,
-    String note,
-    List<String> imagePaths,
-  ) async {
-    requests++;
-    if (waiting != null) return waiting!.future;
-    return reply;
-  }
-}
-
-const reply = Estimate(
-  [
-    {'name': '牛肉面', 'kcal': 450},
-  ],
-  '晚餐',
-  '蛋白充足',
-  false,
-  '推荐',
-  '份量适中',
-  '下一餐搭配蔬菜',
-);
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('锁定餐次、误触保护、咨询图片跨会话恢复与原子入账', (t) async {
@@ -66,9 +39,53 @@ void main() {
       'limits': '',
       'began': logicalDate(),
     });
-    final ledger = TestLedger(store);
+    // Exercise the same destination-bound request used by the actual sheet.
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final first = Completer<void>();
+    var requests = 0;
+    server.listen((request) async {
+      await request.drain<void>();
+      if (++requests == 1) await first.future;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode({
+                  'items': [
+                    {'name': '牛肉面', 'kcal': 450},
+                  ],
+                  'category': '晚餐',
+                  'comment': '蛋白充足',
+                  'rating': '推荐',
+                  'reason': '份量适中',
+                  'advice': '下一餐搭配蔬菜',
+                  'next_meal_advice': '下一餐搭配蔬菜',
+                  'shared_table': false,
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    addTearDown(() async {
+      if (!first.isCompleted) first.complete();
+      await server.close(force: true);
+    });
+    await store.apis.save(
+      name: '本地测试',
+      baseUrl: 'http://127.0.0.1:${server.port}/v1',
+      modelName: 'fixture',
+      key: 'local-test',
+    );
+    Ledger createLedger() =>
+        Ledger(store, requestAdvice: (_, _) async => '本地建议');
+    final ledger = createLedger();
     await ledger.reload();
-    TestLedger? restarted;
+    Ledger? restarted;
     addTearDown(() async {
       final draft = (await DraftStorage.load())[owner];
       await DraftStorage.write(owner, null);
@@ -81,7 +98,7 @@ void main() {
       await deleteDatabase(p.join(await getDatabasesPath(), filename));
     });
 
-    Future<void> mount(TestLedger l, {List<XFile> photos = const []}) async {
+    Future<void> mount(Ledger l, {List<XFile> photos = const []}) async {
       await t.pumpWidget(
         ChangeNotifierProvider<Ledger>.value(
           value: l,
@@ -131,16 +148,35 @@ void main() {
     await t.enterText(find.byType(TextField).hitTestable().last, '一碗牛肉面');
     FocusManager.instance.primaryFocus?.unfocus();
     await t.pumpAndSettle();
-    ledger.waiting = Completer<Estimate>();
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 150 && !done(); i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+        done(),
+        isTrue,
+        reason: t
+            .widgetList<Text>(find.byType(Text))
+            .map((w) => w.data)
+            .join(' '),
+      );
+    }
+
     await t.tap(find.text('开始 AI 分析'));
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 350));
-    await t.tapAt(const Offset(5, 5));
+    await until(() => requests == 1);
+    expect(find.textContaining('正在分析，可退出'), findsOneWidget);
     await t.binding.handlePopRoute();
-    await t.pump();
-    expect(find.text('正在分析，请稍候…'), findsOneWidget);
-    ledger.waiting!.complete(reply);
-    ledger.waiting = null;
+    await t.pumpAndSettle();
+    first.complete();
+    await until(() => find.byType(BottomSheet).evaluate().isEmpty);
+    expect(ledger.pendingDraft, isNull);
+    expect(ledger.eaten, 0);
+    await tap('午餐卡片');
+    await tap('AI 识别');
+    await tap('继续上次暂留的输入');
+    expect(find.text('一碗牛肉面'), findsOneWidget);
+    await tap('开始 AI 分析');
+    await until(() => ledger.pendingDraft != null);
     await t.pumpAndSettle();
     // Native commits can complete between frames.
     await ledger.draftSaved;
@@ -169,7 +205,7 @@ void main() {
       draft,
     ); // Retry after a prefs write or process interruption.
     expect(ledger.eaten, 321);
-    expect(ledger.requests, 1);
+    expect(requests, 2);
 
     final dir = await DraftStorage.directory();
     final pickerFile = File(p.join(dir.path, 'qa-picker-$owner.png'));
@@ -197,6 +233,7 @@ void main() {
     FocusManager.instance.primaryFocus?.unfocus();
     await t.pumpAndSettle();
     await tap('开始 AI 分析');
+    await until(() => ledger.pendingDraft != null);
     await ledger.draftSaved;
     await pickerFile.delete();
     final paths = ledger.pendingDraft!.imagePaths;
@@ -214,7 +251,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.byType(EntrySheet), findsNothing);
-    final next = TestLedger(store);
+    final next = createLedger();
     restarted = next;
     await next.restoreDrafts();
     await next.reload();
@@ -224,11 +261,11 @@ void main() {
     expect(next.pendingDraft!.imagePaths, paths);
     expect(find.byType(Image), findsNWidgets(2));
     expect(find.textContaining('份量适中'), findsOneWidget);
-    expect(next.requests, 0);
+    expect(requests, 3);
     await tap('还是决定吃 / 做了 → 转为记录');
     expect(next.pendingDraft!.mode, 'log');
     await tap('确认入账');
-    expect(next.requests, 0);
+    expect(requests, 3);
     expect(next.eaten, 771);
     for (final path in paths) {
       expect(await File(path).exists(), false);

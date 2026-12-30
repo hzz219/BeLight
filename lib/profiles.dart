@@ -19,6 +19,7 @@ class _ProfileFormState extends State<ProfileForm> {
   late String sex;
   late double activity;
   bool busy = false;
+  bool startEdited = false;
   @override
   void initState() {
     super.initState();
@@ -35,7 +36,7 @@ class _ProfileFormState extends State<ProfileForm> {
       'limits',
     ]) {
       fields[k] = TextEditingController(
-        text: k == 'current'
+        text: k == 'current' || (widget.plan == null && k == 'start')
             ? (widget.weight?.toString() ?? '')
             : row[k]?.toString() ?? '',
       );
@@ -117,6 +118,14 @@ class _ProfileFormState extends State<ProfileForm> {
   }) {
     return TextFormField(
       controller: fields[key],
+      onChanged: widget.plan != null
+          ? null
+          : (value) {
+              if (key == 'start') startEdited = true;
+              if (key == 'current' && !startEdited) {
+                fields['start']!.text = value;
+              }
+            },
       keyboardType: numeric
           ? TextInputType.numberWithOptions(decimal: !integer)
           : TextInputType.text,
@@ -187,13 +196,18 @@ class _ProfileFormState extends State<ProfileForm> {
     );
   }
 
-  Widget pair(Widget a, Widget b) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(child: a),
-      const SizedBox(width: 8),
-      Expanded(child: b),
-    ],
+  Widget pair(Widget a, Widget b) => LayoutBuilder(
+    builder: (context, box) =>
+        box.maxWidth < MediaQuery.textScalerOf(context).scale(270)
+        ? Column(children: [a, const SizedBox(height: 12), b])
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: a),
+              const SizedBox(width: 8),
+              Expanded(child: b),
+            ],
+          ),
   );
   @override
   Widget build(BuildContext context) {
@@ -222,83 +236,96 @@ class _ProfileFormState extends State<ProfileForm> {
             constraints: const BoxConstraints(maxWidth: 520),
             child: Form(
               key: form,
-              child: ListView(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(16),
-                children: [
-                  if (first) ...[
-                    Text(
-                      '建立你的减脂计划',
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text('从起点体重出发，记录每天的饮食与运动。'),
-                    const SizedBox(height: 20),
-                  ],
-                  group('基本资料', Icons.person_outline, [
-                    field('name', '姓名'),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: '女', label: Text('女')),
-                        ButtonSegment(value: '男', label: Text('男')),
-                      ],
-                      selected: {sex},
-                      onSelectionChanged: (s) => setState(() => sex = s.first),
-                    ),
-                    pair(
-                      field(
-                        'age',
-                        '年龄',
-                        numeric: true,
-                        integer: true,
-                        suffix: '岁',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (first) ...[
+                      Text(
+                        '建立你的减脂计划',
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      field('height', '身高', numeric: true, suffix: 'cm'),
-                    ),
-                  ]),
-                  group('体重与周期', Icons.monitor_weight_outlined, [
-                    pair(
-                      field('start', '起点体重', numeric: true, suffix: 'kg'),
-                      field('current', '当前体重', numeric: true, suffix: 'kg'),
-                    ),
-                    pair(
-                      field('target', '目标体重', numeric: true, suffix: 'kg'),
-                      field(
-                        'days',
-                        '周期（选填）',
-                        numeric: true,
-                        integer: true,
-                        optional: true,
-                        suffix: '天',
+                      const SizedBox(height: 4),
+                      const Text('从起点体重出发，记录每天的饮食与运动。'),
+                      const SizedBox(height: 20),
+                    ],
+                    group('基本资料', Icons.person_outline, [
+                      field('name', '姓名'),
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: '女', label: Text('女')),
+                          ButtonSegment(value: '男', label: Text('男')),
+                        ],
+                        selected: {sex},
+                        onSelectionChanged: (s) =>
+                            setState(() => sex = s.first),
                       ),
-                    ),
-                    const Text(
-                      '留空按日均 450 kcal 的目标缺口推算周期。',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ]),
-                  group('日常习惯', Icons.eco_outlined, [
-                    DropdownButtonFormField<double>(
-                      value: activity,
-                      decoration: const InputDecoration(labelText: '日常活动水平'),
-                      items: const [
-                        DropdownMenuItem(value: 1.2, child: Text('久坐 · 1.2')),
-                        DropdownMenuItem(
-                          value: 1.35,
-                          child: Text('轻度走动 · 1.35'),
+                      pair(
+                        field(
+                          'age',
+                          '年龄',
+                          numeric: true,
+                          integer: true,
+                          suffix: '岁',
                         ),
-                        DropdownMenuItem(value: 1.5, child: Text('中体力 · 1.5')),
-                      ],
-                      onChanged: (v) => setState(() => activity = v!),
+                        field('height', '身高', numeric: true, suffix: 'cm'),
+                      ),
+                    ]),
+                    group('体重与周期', Icons.monitor_weight_outlined, [
+                      pair(
+                        field('current', '当前体重', numeric: true, suffix: 'kg'),
+                        field('start', '起点体重', numeric: true, suffix: 'kg'),
+                      ),
+                      if (widget.plan == null)
+                        const Text(
+                          '起点默认跟随当前体重，也可以单独修改。',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      pair(
+                        field('target', '目标体重', numeric: true, suffix: 'kg'),
+                        field(
+                          'days',
+                          '周期（选填）',
+                          numeric: true,
+                          integer: true,
+                          optional: true,
+                          suffix: '天',
+                        ),
+                      ),
+                      const Text(
+                        '留空按日均 450 kcal 的目标缺口推算周期。',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ]),
+                    group('日常习惯', Icons.eco_outlined, [
+                      DropdownButtonFormField<double>(
+                        value: activity,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: '日常活动水平'),
+                        items: const [
+                          DropdownMenuItem(value: 1.2, child: Text('久坐 · 1.2')),
+                          DropdownMenuItem(
+                            value: 1.35,
+                            child: Text('轻度走动 · 1.35'),
+                          ),
+                          DropdownMenuItem(
+                            value: 1.5,
+                            child: Text('中体力 · 1.5'),
+                          ),
+                        ],
+                        onChanged: (v) => setState(() => activity = v!),
+                      ),
+                      field('diet', '饮食习惯 / 忌口（选填）', optional: true),
+                      field('limits', '身体限制（选填）', optional: true),
+                    ]),
+                    FilledButton(
+                      onPressed: busy ? null : save,
+                      child: Text(first ? '创建角色，开始记录' : '保存角色'),
                     ),
-                    field('diet', '饮食习惯 / 忌口（选填）', optional: true),
-                    field('limits', '身体限制（选填）', optional: true),
-                  ]),
-                  FilledButton(
-                    onPressed: busy ? null : save,
-                    child: Text(first ? '创建角色，开始记录' : '保存角色'),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

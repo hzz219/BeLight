@@ -31,6 +31,11 @@ class _TestLedger extends Ledger {
     date = '2026-11-22';
     kg = 71.8;
   }
+  void clearSteps() {
+    steps.count = null;
+    notifyListeners();
+  }
+
   int saves = 0;
   @override
   Future<void> rememberBoard(int page) async => boardPage = page;
@@ -40,8 +45,9 @@ class _TestLedger extends Ledger {
     List<RowData> items,
     String category,
     String comment,
-    bool warning,
-  ) async {
+    bool warning, {
+    MealConflict? conflict,
+  }) async {
     saves++;
     entries = [
       for (final item in items)
@@ -144,7 +150,6 @@ void main() {
             weight: () {},
             refresh: () {},
             details: (_) {},
-            styleChanged: (_) {},
             openEntry:
                 ({
                   bool consult = false,
@@ -177,7 +182,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final l = _TestLedger();
     for (final mode in Style.values) {
-      l.style = mode;
+      l.steps.count = mode.index * 5000;
       l.entries = [
         {
           'category': '早餐',
@@ -205,7 +210,6 @@ void main() {
               weight: () {},
               refresh: () {},
               details: (_) {},
-              styleChanged: (_) {},
               openEntry:
                   ({
                     bool consult = false,
@@ -220,10 +224,19 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 400));
 
-      expect(find.text(mode.badge), findsOneWidget);
+      expect(find.text(mode.label), findsOneWidget);
+      expect(find.text('今日活动'), findsOneWidget);
+      expect(find.textContaining(RegExp('舒缓控卡|缺口稳健|高燃充能')), findsNothing);
+      expect(
+        tester.getCenter(find.text('剩余可吃')).dx,
+        lessThan(tester.getCenter(find.text('kcal').first).dx),
+      );
       expect(find.text('拍照').hitTestable(), findsNWidgets(2));
-      expect(l.remaining, l.budget - 1030);
+      expect(l.remaining, l.budget + l.stepKcal - 1030);
     }
+    l.clearSteps();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
     final board = find.byType(PageView).first;
     final firstHeight = tester.getSize(board).height;
     final zero = find.descendant(of: board, matching: find.text('0'));
@@ -273,11 +286,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     expect(l.boardPage, 1);
     expect(find.text('当前体重').hitTestable(), findsOneWidget);
-    expect(tester.getSize(board).height, firstHeight);
+    expect(tester.getSize(board).height, lessThanOrEqualTo(firstHeight));
+    expect(
+      tester.getBottomLeft(find.text('第 1 天')).dy,
+      lessThanOrEqualTo(tester.getBottomLeft(board).dy),
+    );
     await tester.drag(board, const Offset(280, 0));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(l.boardPage, 0);
+    expect(tester.getSize(board).height, closeTo(firstHeight, 2));
     expect(tester.takeException(), isNull);
   });
 }

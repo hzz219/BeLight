@@ -1,11 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:sqflite/sqflite.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 import 'ai.dart';
 import 'ai_draft.dart';
@@ -13,11 +13,15 @@ import 'daily_advice.dart';
 import 'database.dart';
 import 'domain.dart';
 import 'food_library.dart';
+import 'meal_history.dart';
 import 'theme.dart';
 import 'steps.dart';
 
+part 'table_ledger.dart';
+
 typedef _AdviceRequest = ({
   int owner,
+  int session,
   String day,
   int revision,
   Style style,
@@ -25,8 +29,79 @@ typedef _AdviceRequest = ({
   String slot,
 });
 
-class Ledger extends ChangeNotifier with WidgetsBindingObserver {
+/// Snapshot of the exact meal shown in the overlap dialog.
+class MealConflict {
+  final TableMeal table;
+  final int generation;
+  final List<RowData> rows;
+  final bool replace;
+  const MealConflict(
+    this.table,
+    this.generation,
+    this.rows, {
+    this.replace = false,
+  });
+
+  Future<void> verify(
+    Transaction tx,
+    int owner,
+    int session,
+    String day,
+    String category,
+    List<RowData> incoming,
+  ) async {
+    const stale = FormatException('餐次记录已变化，请重新确认');
+    if (owner != table.owner ||
+        generation != session ||
+        day != table.day ||
+        category != table.meal && category != '加餐') {
+      throw stale;
+    }
+    final current = await tx.query(
+      'table_meals',
+      columns: ['covered'],
+      where: _tokenWhere,
+      whereArgs: _key(table),
+    );
+    if (current.firstOrNull?['covered'] != 0) throw stale;
+    const where = 'profile_id=? AND logical_date=? AND category=?';
+    final args = [owner, day, table.meal];
+    final saved = await tx.query('meal_logs', where: where, whereArgs: args);
+    if (saved.length != rows.length ||
+        saved.any(
+          (r) => !rows.any(
+            (old) => [
+              'id',
+              'created',
+              'name',
+              'kcal',
+              'note',
+            ].every((key) => old[key] == r[key]),
+          ),
+        )) {
+      throw stale;
+    }
+    if (!replace) return;
+    if (category != table.meal ||
+        saved.isEmpty ||
+        !hasMainMeal(category, incoming)) {
+      throw stale;
+    }
+    for (final r in saved) {
+      await tx.delete(
+        'prefs',
+        where: 'key=?',
+        whereArgs: ['meal_image:$owner:${r['id']}:${r['created']}'],
+      );
+    }
+    await tx.delete('meal_logs', where: where, whereArgs: args);
+  }
+}
+
+class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
+  @override
   final LocalDb store;
+  @override
   final DateTime Function() _now;
   final Future<String> Function(LocalDb, RowData) requestAdvice;
   Ledger(
@@ -40,20 +115,22 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       store,
       now,
       readSteps,
-      notifyListeners,
+      _stepsChanged,
       (n) => walkingCredit(profile!, kg, n),
     );
   }
   late final StepSync steps;
   List<Plan> profiles = [];
+  @override
   Plan? profile;
+  @override
   String date;
   double kg = 0;
-  Style style = Style.light;
+  Style get style => activityStyle(steps.count, forMeal('运动'));
+  Style _lastStyle = Style.calm;
   List<RowData> entries = [];
   Timer? _timer;
-  Timer? _styleTimer;
-  int _styleRevision = 0;
+  @override
   bool _disposed = false;
   int boardPage = 0;
   Future<void> rememberBoard(int page) async {
@@ -61,9 +138,33 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     await store.setPref('board_page', page.toString());
   }
 
+  int _session = 0;
+  @override
+  int get session => _session;
+  int _captureDepth = 0;
+  DateTime? _lastCapture;
+  void beginLocalCapture() {
+    _captureDepth++;
+  }
+
+  void endLocalCapture() {
+    if (_captureDepth > 0) _captureDepth--;
+    _lastCapture = DateTime.now();
+  }
+
+  bool get _quietResume =>
+      _captureDepth > 0 ||
+      (_lastCapture != null &&
+          DateTime.now().difference(_lastCapture!) <
+              const Duration(seconds: 3));
+
   final _drafts = <int, PendingAiDraft>{};
   Future<void> _draftWrite = Future.value();
-  PendingAiDraft? get pendingDraft => _drafts[profile?.id];
+  PendingAiDraft? get pendingDraft {
+    final value = _drafts[profile?.id];
+    return value?.session == session ? value : null;
+  }
+
   Future<void> get draftSaved => _draftWrite;
   Future<Estimate> estimate(
     String mode,
@@ -110,7 +211,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     return _draftWrite;
   }
 
-  Future<void> keepDraft(PendingAiDraft draft) => _setDraft(draft.owner, draft);
+  Future<void> keepDraft(PendingAiDraft draft) async {
+    if (draft.owner != profile?.id || draft.session != session) return;
+    await _setDraft(draft.owner, draft);
+  }
+
   Future<void> discardDraft(
     PendingAiDraft draft, {
     List<String> retained = const [],
@@ -123,7 +228,8 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> restoreDrafts() async {
     _drafts.addAll(await DraftStorage.load());
     for (final draft in _drafts.values.toList()) {
-      if (await store.pref('confirmed_ai_${draft.owner}') == draft.id) {
+      if (draft.session != await LocalDb.sessionFor(store.db, draft.owner) ||
+          await store.pref('confirmed_ai_${draft.owner}') == draft.id) {
         await discardDraft(draft);
       }
     }
@@ -136,14 +242,20 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> confirmDraft(PendingAiDraft draft) async {
-    if (profile?.id != draft.owner) throw const FormatException('角色已切换');
+  Future<void> confirmDraft(
+    PendingAiDraft draft, {
+    MealConflict? conflict,
+  }) async {
+    if (profile?.id != draft.owner || draft.session != session) {
+      throw const FormatException('角色已切换');
+    }
     await _commit(
       draft.items,
       draft.selectedMealType,
       draft.result.comment,
       draft.result.warning,
       draftId: draft.id,
+      conflict: conflict,
       draft: draft,
     );
     await discardDraft(draft);
@@ -158,6 +270,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   String get _signature => adviceDataSignature(entries, profile!, kg);
   _AdviceRequest get _currentRequest => (
     owner: profile!.id,
+    session: session,
     day: date,
     revision: _dailyAdvice.planRevision,
     style: style,
@@ -172,19 +285,13 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       : _dailyAdvice.textFor(style, _signature, getTimeSlot(_now()));
   bool get adviceRequestInFlight =>
       profile != null && _inFlight.contains(_currentRequest);
-  bool get adviceBusy =>
-      profile != null && (_styleTimer != null || adviceRequestInFlight);
+  bool get adviceBusy => adviceRequestInFlight;
   (int, String, int)? get pendingPlanAdvice =>
       profile != null &&
           _dailyAdvice.planPending &&
           (profile!.id, date, _dailyAdvice.planRevision) != _releasedPlan
       ? (profile!.id, date, _dailyAdvice.planRevision)
       : null;
-
-  void _cancelStyleTimer() {
-    _styleTimer?.cancel();
-    _styleTimer = null;
-  }
 
   (int, String, int)? _releasedPlan;
 
@@ -194,6 +301,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _autoAdvice({bool force = false}) async {
+    if (_captureDepth > 0) return;
     try {
       await _refreshAdvice(force: force);
     } catch (e) {
@@ -210,7 +318,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _lastManualTap = now;
-    _cancelStyleTimer();
     await _refreshAdvice(force: true);
   }
 
@@ -228,6 +335,9 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       if (_disposed) return;
       // Merge against the persisted row: different styles may finish out of order.
       final latest = await store.db.transaction((tx) async {
+        if (await LocalDb.sessionFor(tx, request.owner) != request.session) {
+          return null;
+        }
         final key = [request.owner, request.day];
         final row = (await tx.query(
           'days',
@@ -254,6 +364,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       if (!_disposed &&
           latest != null &&
           profile?.id == request.owner &&
+          session == request.session &&
           date == request.day &&
           _dailyAdvice.planRevision == latest.planRevision) {
         _adviceRevision++;
@@ -293,6 +404,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   int get targetDeficit => profile!.deficit;
   int _allowed(int total) => math.max(0, total - targetDeficit);
   int get todayBudget => _allowed(todayTotalBurned);
+  @override
   int get remainingKcal => todayBudget - todayIntakeKcal;
   int get budget => profile!.budget(kg);
   int get remaining => remainingKcal;
@@ -300,11 +412,19 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   List<RowData> forMeal(String meal) =>
       entries.where((e) => e['category'] == meal).toList();
   Future<void> init() async {
+    final recovering = (await store.pref('table_capture'))?.isNotEmpty == true;
+    await store.db.update('table_meals', {
+      'status': 'failed',
+    }, where: "status='pending'");
     await restoreDrafts();
+    if (_disposed) return;
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    steps.setForeground(binding.lifecycleState == AppLifecycleState.resumed);
     await reload();
-    WidgetsBinding.instance.addObserver(this);
+    if (_disposed) return;
     _scheduleBoundary();
-    unawaited(_autoAdvice());
+    if (!recovering) unawaited(_autoAdvice());
   }
 
   void _scheduleBoundary() {
@@ -317,28 +437,28 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       4,
     );
     _timer = Timer(next.difference(now), () {
-      unawaited(checkDate());
+      unawaited(checkDate(refreshAdvice: !_quietResume));
       _scheduleBoundary();
     });
   }
 
-  Future<void> checkDate() async {
+  Future<void> checkDate({bool refreshAdvice = true}) async {
     if (date != logicalDate(_now())) {
       await reload();
     } else {
-      unawaited(steps.refresh());
+      unawaited(steps.refresh(automatic: true));
     }
-    await _autoAdvice();
+    if (refreshAdvice) await _autoAdvice();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    steps.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
-      unawaited(checkDate());
+      unawaited(checkDate(refreshAdvice: !_quietResume));
       _scheduleBoundary();
     } else {
       _timer?.cancel();
-      _cancelStyleTimer();
     }
   }
 
@@ -346,13 +466,13 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _disposed = true;
     steps.reset();
-    _cancelStyleTimer();
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   late Future<void> _latestReload;
+  @override
   Future<void> reload() async {
     var loading = _latestReload = _load();
     // A concurrent write or profile switch can supersede this read. Its caller
@@ -364,26 +484,8 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<String> _initialStyle(DatabaseExecutor tx, int owner) async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString('last_selected_style');
-    if (Style.values.any((s) => s.name == saved)) return saved!;
-    // On upgrade there may be several days of style history but no preference yet.
-    final previous = await tx.query(
-      'days',
-      columns: ['style'],
-      where: 'profile_id=? AND logical_date<?',
-      whereArgs: [owner, logicalDate(_now())],
-      orderBy: 'logical_date DESC',
-      limit: 1,
-    );
-    return previous.firstOrNull?['style'] as String? ?? Style.light.name;
-  }
-
   Future<void> _load() async {
-    final revision = ++_revision,
-        adviceRevision = _adviceRevision,
-        styleRevision = _styleRevision;
+    final revision = ++_revision, adviceRevision = _adviceRevision;
     final now = logicalDate(_now());
     final people = (await store.db.query(
       'profiles',
@@ -394,14 +496,35 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     final p =
         people.where((p) => p.id.toString() == active).firstOrNull ??
         people.firstOrNull;
+    final generation = p == null ? 0 : await LocalDb.sessionFor(store.db, p.id);
     final savedSteps = p == null ? null : await store.pref('steps:${p.id}');
+    final service = savedSteps == 'sensor'
+        ? await store.pref('continuous:${p!.id}')
+        : null;
+    final poll = savedSteps == null
+        ? null
+        : await store.pref('stepPoll:${p!.id}');
+    final savedWalk = p == null ? null : await store.pref('walk:${p.id}:$now');
+    List<TableMeal> todayTables = const [];
     var weight = 0.0;
-    var mode = Style.light;
+    String? storedStyle;
     var advice = const DailyAdvice();
     List<RowData> logs = [];
     if (p != null) {
       final db = store.db;
       final key = [p.id, now];
+      if (profile == null || date != now) {
+        final cutoff = dayKey(
+          DateTime.parse('${now}T00:00:00Z').subtract(const Duration(days: 6)),
+        );
+        await db.update(
+          'table_meals',
+          {'photo': null},
+          where: 'photo IS NOT NULL AND logical_date<?',
+          whereArgs: [cutoff],
+        );
+      }
+      todayTables = await _tables(db, p.id, day: now);
       final w = await db.query(
         'weights',
         where: 'profile_id=? AND logical_date<=?',
@@ -428,7 +551,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           await tx.insert('days', {
             'profile_id': p.id,
             'logical_date': now,
-            'style': await _initialStyle(tx, p.id),
+            'style': Style.calm.name,
             ...budgetFields,
           });
         }
@@ -439,7 +562,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         )).single;
         return row;
       });
-      mode = Style.values.byName(d['style'] as String);
+      storedStyle = d['style'] as String;
       advice = DailyAdvice.fromRow(d);
       logs = await db.query(
         'entries',
@@ -452,9 +575,26 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     boardPage = savedPage == '1' ? 1 : 0;
-    final sameDay = p?.id == profile?.id && now == date;
-    if (!sameDay) {
-      _cancelStyleTimer();
+    final sameDay =
+        p?.id == profile?.id && now == date && generation == session;
+    if (generation != session) {
+      _releasedPlan = null;
+      _lastManualTap = null;
+      if (p?.id == profile?.id) steps.reset();
+      _session = generation;
+    }
+    final obsolete = _drafts[p?.id];
+    if (obsolete != null && obsolete.session != generation) {
+      _drafts.remove(obsolete.owner);
+      _draftWrite = _draftWrite
+          .catchError((Object _) {})
+          .then((_) async {
+            await DraftStorage.write(obsolete.owner, null);
+            for (final path in obsolete.imagePaths) {
+              await DraftStorage.release(path);
+            }
+          })
+          .catchError((Object _) {});
     }
     if (!sameDay ||
         adviceRevision == _adviceRevision ||
@@ -469,13 +609,26 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     profiles = people;
     profile = p;
     kg = weight;
-    if (!sameDay || styleRevision == _styleRevision) style = mode;
+    _todayTables = todayTables;
     entries = logs;
     date = now;
-    if (steps.bind(p?.id, now, savedSteps)) {
-      unawaited(steps.refresh());
+    final refreshSteps = steps.bind(
+      p?.id,
+      now,
+      savedSteps,
+      savedWalk,
+      service,
+      poll,
+    );
+    _lastStyle = style;
+    if (refreshSteps) {
+      unawaited(steps.refresh(automatic: true));
     } else if (changedPlan) {
       await steps.updateCredit();
+      if (_disposed || revision != _revision) return;
+    }
+    if (p != null && storedStyle != style.name) {
+      await _storeStyle(p.id, date, style);
       if (_disposed || revision != _revision) return;
     }
     notifyListeners();
@@ -483,6 +636,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> saveProfile(RowData values, double weight, {int? id}) async {
     final creating = id == null, day = logicalDate(_now());
+    if (id != profile?.id) await steps.leaveRole();
     await store.db.transaction((tx) async {
       if (id == null) {
         id = await tx.insert('profiles', values);
@@ -518,7 +672,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
             await tx.insert('days', {
               'profile_id': id,
               'logical_date': day,
-              'style': await _initialStyle(tx, id!),
+              'style': Style.calm.name,
               'budget': budget,
               'base': base,
               'planAdviceRevision': 1,
@@ -546,6 +700,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> select(int id) async {
     final oldId = profile?.id;
+    if (oldId != id) await steps.leaveRole();
     await store.setPref('active', '$id');
     await reload();
     if (profile?.id == id && id != oldId) {
@@ -553,37 +708,29 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> setStyle(Style value) async {
-    if (date != logicalDate(_now())) await reload();
-    if (_disposed || profile == null || style == value) return;
-    _cancelStyleTimer();
-    final owner = profile!.id, day = date;
-    _styleRevision++;
-    style = value;
-    final saved = store.db.update(
+  Future<void> _storeStyle(int owner, String day, Style value) async {
+    await store.db.update(
       'days',
       {'style': value.name},
       where: _dayWhere,
       whereArgs: [owner, day],
     );
-    if (visibleAdvice.isEmpty) {
-      _styleTimer = Timer(const Duration(milliseconds: 1500), () async {
-        _styleTimer = null;
-        if (!_disposed &&
-            profile?.id == owner &&
-            date == day &&
-            style == value) {
-          notifyListeners();
-          await _autoAdvice();
-        }
-      });
+  }
+
+  // Step changes may select another cache, but never initiate an AI request.
+  void _stepsChanged() {
+    if (_disposed) return;
+    final value = style;
+    if (profile != null && value != _lastStyle) {
+      _lastStyle = value;
+      final owner = profile!.id, day = date;
+      unawaited(
+        _storeStyle(owner, day, value).catchError((Object e) {
+          debugPrint('活动状态保存失败：${e.runtimeType}');
+        }),
+      );
     }
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await Future.wait([
-      saved,
-      prefs.setString('last_selected_style', value.name),
-    ]);
   }
 
   Future<void> weight(double value) async {
@@ -600,16 +747,28 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     List<RowData> items,
     String category,
     String comment,
-    bool warning,
-  ) async {
-    await _commit(items, category, comment, warning);
+    bool warning, {
+    MealConflict? conflict,
+  }) async {
+    await _commit(items, category, comment, warning, conflict: conflict);
   }
 
-  Future<void> quickAdd(Map<int, double> quantities, String meal) async {
+  Future<void> quickAdd(
+    Map<int, double> quantities,
+    String meal, {
+    MealConflict? conflict,
+  }) async {
     if (!meals.contains(meal) || quantities.isEmpty) {
       throw const FormatException('请选择食物和餐次');
     }
-    await _commit([], meal, '', false, picks: Map.of(quantities));
+    await _commit(
+      [],
+      meal,
+      '',
+      false,
+      conflict: conflict,
+      picks: Map.of(quantities),
+    );
   }
 
   Future<List<MealLog>> getRecentReusableMeals({
@@ -638,6 +797,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     required String targetMealType,
     List<MealItem>? editedItems,
     int? editedTotalKcal,
+    MealConflict? conflict,
   }) async {
     if (source.profileId != profile?.id ||
         !meals.contains(targetMealType) ||
@@ -662,6 +822,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       targetMealType,
       source.comment,
       source.warning,
+      conflict: conflict,
       imagePath: path != null && File(path).existsSync() ? path : null,
     );
     try {
@@ -676,6 +837,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     String category,
     String comment,
     bool warning, {
+    MealConflict? conflict,
     Map<int, double>? picks,
     String? imagePath,
     String? draftId,
@@ -684,7 +846,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
     final now = _now(), id = profile!.id;
     final day = logicalDate(now), key = [id, day];
     final plan = profile!, weight = kg;
+    final generation = session;
     final reusedAdvice = await store.db.transaction((tx) async {
+      if (await LocalDb.sessionFor(tx, id) != generation) {
+        throw const FormatException('账本已更换，请重新记录');
+      }
       if (draftId != null) {
         final key = 'confirmed_ai_$id';
         final receipt = await tx.query(
@@ -700,11 +866,13 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
       }
       final logs = picks == null
           ? items
-          : await FoodLibrary.use(tx, picks, now);
+          : await FoodLibrary.use(tx, picks, now, owner: id);
+      await conflict?.verify(tx, id, generation, day, category, logs);
       // Verify the AI estimate against the persisted pre-commit snapshot, including
       // restored drafts, changes made while estimating, and the 04:00 boundary.
       RowData? reusableDay;
-      if (draft != null &&
+      if (conflict?.replace != true &&
+          draft != null &&
           draft.canReuseAdvice &&
           draft.adviceContext != null) {
         final row = (await tx.query(
@@ -712,10 +880,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
           where: _dayWhere,
           whereArgs: key,
         )).firstOrNull;
-        if (row != null) {
+        if (row != null && row['style'] == style.name) {
           final cache = DailyAdvice.fromRow(row);
           final context = _draftContext((
             owner: id,
+            session: session,
             day: day,
             revision: cache.planRevision,
             style: Style.values.byName(row['style'] as String),
@@ -753,9 +922,11 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         if (category != '运动' &&
             i['ai'] == true &&
             counted.add(foodKey(i['name'] as String))) {
-          await FoodLibrary.recognized(tx, i, now);
+          await FoodLibrary.recognized(tx, i, now, owner: id);
         }
       }
+      // Only a complete formal meal retires the estimate permanently.
+      if (logs.isNotEmpty) await LocalDb.coverIfComplete(tx, id, day, category);
       if (reusableDay != null) {
         final cache = DailyAdvice.fromRow(reusableDay);
         final data = await _storedSignature(tx, key, plan, weight);
@@ -783,7 +954,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
         profile?.id == owner &&
         date == day &&
         (before == null || _signature != before)) {
-      _cancelStyleTimer();
       unawaited(_autoAdvice(force: !reusedAdvice));
     }
   }
@@ -791,17 +961,25 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> edit(RowData original, RowData changes) async {
     final before = _signature, owner = profile!.id;
     final table = logTable(original['category'] as String);
-    await store.db.update(
-      table,
-      {
-        'name': changes['name'],
-        'kcal': changes['kcal'],
-        if (table == 'exercise_logs')
-          'duration_minutes': changes['duration_minutes'],
-      },
-      where: 'id=? AND profile_id=?',
-      whereArgs: [original['id'], profile!.id],
-    );
+    await store.db.transaction((tx) async {
+      await tx.update(
+        table,
+        {
+          'name': changes['name'],
+          'kcal': changes['kcal'],
+          if (table == 'exercise_logs')
+            'duration_minutes': changes['duration_minutes'],
+        },
+        where: 'id=? AND profile_id=?',
+        whereArgs: [original['id'], owner],
+      );
+      await LocalDb.coverIfComplete(
+        tx,
+        owner,
+        original['logical_date'] as String,
+        original['category'] as String,
+      );
+    });
     await _reloadAfterWrite(
       owner,
       original['logical_date'] as String,

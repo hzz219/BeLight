@@ -12,9 +12,13 @@ import 'entry_sheet.dart';
 import 'ledger.dart';
 import 'profiles.dart';
 import 'steps.dart';
+import 'step_sources.dart';
+import 'step_entry.dart';
+import 'table_capture.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  final bool stepsOnly;
+  const SettingsPage({super.key, this.stepsOnly = false});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -23,6 +27,10 @@ class _SettingsPageState extends State<SettingsPage> {
   static const files = MethodChannel('pure_deficit/documents');
   List<ApiProvider> providers = [];
   ApiStats? stats;
+  AiDestination? tableDest;
+  int? permissionOwner;
+  int permissionSession = 0;
+  bool tableEnabled = false, oldGrant = false;
   final testResults = <String, String>{};
   String? testing, error;
   bool busy = false;
@@ -31,14 +39,30 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    run(load);
+    if (!widget.stepsOnly) run(load);
   }
 
   Future<void> load() async {
-    final apis = store.apis;
+    final owner = context.read<Ledger>().profile?.id,
+        session = context.read<Ledger>().session;
+    final db = store;
+    final apis = db.apis;
     final saved = await apis.list(), usage = await apis.stats();
+    final dest = owner == null ? null : await AiDestination.current(db);
+    final enabled =
+        dest != null &&
+        await TablePermission.allowed(owner!, dest, session: session);
+    final stale =
+        owner != null &&
+        !enabled &&
+        await TablePermission.hasGrant(owner, session: session);
     if (mounted) {
       setState(() {
+        oldGrant = stale;
+        permissionOwner = owner;
+        permissionSession = session;
+        tableEnabled = enabled;
+        tableDest = dest;
         providers = saved;
         stats = usage;
       });
@@ -148,7 +172,10 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!await confirm(context, '恢复本地备份', '恢复后，备份中的角色、体重和记录将替换当前数据。', '恢复')) {
       return;
     }
+    await TablePermission.resetAll();
+    await ledger.steps.stopContinuous();
     await ledger.store.importJson(raw);
+    clearComposerInputs(ledger);
     ledger.steps.reset();
     await ledger.reload();
     if (mounted) {
@@ -176,10 +203,166 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
+  Widget stepGroup(
+    Ledger ledger,
+    ThemeData theme,
+    ColorScheme colors,
+  ) => group('步数与热量', [
+    SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.directions_walk),
+      title: const Text('按步数调整热量'),
+      subtitle: Text(
+        ledger.steps.manual
+            ? '本角色 · 补录至次日 04:00，关闭将清除当日步数'
+            : ledger.steps.source == null
+            ? '仅当前角色。选择来源后，打开轻缺口时读取已有记录。'
+            : '仅本角色 · 04:00 换日\n关闭清除本日步数',
+      ),
+      value: ledger.steps.active || ledger.steps.connecting,
+      onChanged: busy
+          ? null
+          : (v) => v ? chooseRecords(context, ledger) : selectSteps(null),
+    ),
+    if (ledger.steps.connecting) const Text('正在读取，关闭可取消'),
+    for (final external in [false, true])
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(external ? Icons.watch_outlined : Icons.phone_android),
+        title: Text(external ? '外接设备' : '手机步数'),
+        subtitle: Text(external ? '手表或手环 · 通过配套应用同步' : '读取本机已有记录'),
+        trailing: Icon(
+          ledger.steps.source != null &&
+                  !ledger.steps.manual &&
+                  external ==
+                      (ledger.steps.source == StepSource.health ||
+                          ledger.steps.source == StepSource.notification)
+              ? Icons.check_circle
+              : Icons.chevron_right,
+        ),
+        onTap: busy || ledger.steps.connecting
+            ? null
+            : () => chooseRecords(context, ledger, external: external),
+      ),
+    TextButton.icon(
+      onPressed: busy ? null : () => editStepTotal(context, ledger),
+      icon: const Icon(Icons.edit_outlined),
+      label: Text(ledger.steps.manual ? '更新或撤销补录' : '补录步数 · 手填或选截图'),
+    ),
+    if (ledger.steps.notifications != null) ...[
+      const Text('仅在前台查看所选应用的步数通知。关闭后请另行撤销系统授权。'),
+      TextButton(
+        onPressed: () => manageNotificationAccess(context),
+        child: Text(ledger.steps.needsPermission ? '前往授权通知使用权' : '管理或撤销通知使用权'),
+      ),
+    ],
+    if (ledger.steps.source != null) ...[
+      if (ledger.steps.manual) const Text('读到新来源总数后才会替换补录。'),
+      if (ledger.steps.legacy) const Text('旧版手机计步器只显示起点后的增量，无法还原全天步数。'),
+      if (ledger.steps.continuous || ledger.steps.starting)
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('连续计步'),
+          subtitle: const Text('旧版计步正在运行，可在此停止。'),
+          value: true,
+          onChanged: (_) => ledger.steps.setContinuous(false),
+        ),
+      if (ledger.steps.serviceNote != null) Text(ledger.steps.serviceNote!),
+    ],
+    if (ledger.steps.active) ...[
+      if (ledger.steps.connected && !ledger.steps.manual)
+        Text(
+          (ledger.steps.source == StepSource.sensor ||
+                  ledger.steps.source == StepSource.system)
+              ? ledger.steps.mi
+                    ? '已连接小米系统计步'
+                    : '手机增量 · 非全天总数'
+              : ledger.steps.notifications != null
+              ? '已读取${ledger.steps.notifications!.name}通知'
+              : ledger.steps.source == StepSource.vivo
+              ? '已读取 vivo 手机步数'
+              : '已读取 Health Connect 汇总',
+          style: theme.textTheme.titleSmall?.copyWith(color: colors.primary),
+        ),
+      Text(
+        ledger.steps.summary(ledger.profile!, ledger.stepKcal),
+        style: theme.textTheme.titleSmall,
+      ),
+      if (!ledger.steps.manual)
+        Text(
+          (ledger.steps.source == StepSource.sensor ||
+                  ledger.steps.source == StepSource.system)
+              ? ledger.steps.mi
+                    ? '本机系统提供的步行、跑步批次可能延迟，未必包含手表。'
+                    : '可改用手机已有记录，无需保持轻缺口运行。'
+              : ledger.steps.notifications != null
+              ? '${ledger.steps.notifications!.package == "com.huawei.health" ? "华为运动健康 → 我的 → 设置 → 消息管理 → 系统通知 → 通知栏实时显示步数。" : "请在所选应用开启实时步数通知。桌面卡片不一定会发通知。"}通知从午夜起算，可能多计凌晨活动。00:00–04:00 暂停读取。可补录并扣除同源凌晨步数。'
+              : ledger.steps.source == StepSource.vivo
+              ? '手机从零点起算，可能包含凌晨活动。00:00–04:00 暂停读取。'
+              : '手表请先同步到配套应用，并确认它能向 Health Connect 写入步数。没有这个选项时请直接补录。',
+        ),
+      Text(
+        '日常活动已含 ${formatSteps(includedSteps(ledger.profile!))} 步。超出部分扣除可能重叠的手记运动后，每天最多计入 450 kcal。',
+      ),
+      if (!ledger.steps.manual &&
+          ledger.steps.notifications == null &&
+          ledger.steps.status != 'unavailable' &&
+          (ledger.steps.source == StepSource.health ||
+              ledger.steps.needsPermission ||
+              ledger.steps.serviceNote != null))
+        TextButton.icon(
+          icon: const Icon(Icons.open_in_new),
+          onPressed: () async {
+            final steps = ledger.steps;
+            final action = ['install', 'update'].contains(steps.status)
+                ? steps.status
+                : steps.source!.name;
+            final ok = await openStepSettings(action);
+            if (!ok && mounted) {
+              notice(context, '未找到对应入口。请检查系统设置，或直接补录步数。');
+            }
+          },
+          label: Text(switch (ledger.steps.status) {
+            'install' => '安装或更新 Health Connect',
+            'update' => '打开设置检查系统更新',
+            _ =>
+              ledger.steps.source == StepSource.health
+                  ? '打开 Health Connect'
+                  : '打开应用权限设置',
+          }),
+        ),
+      if (!ledger.steps.manual || ledger.steps.follow)
+        TextButton.icon(
+          onPressed: ledger.steps.showLoading
+              ? null
+              : () => ledger.steps.refresh(ask: ledger.steps.needsPermission),
+          icon: const Icon(Icons.refresh),
+          label: Text(
+            ledger.steps.needsPermission && ledger.steps.notifications == null
+                ? '重新授权'
+                : '刷新步数',
+          ),
+        ),
+    ],
+  ]);
+
   @override
   Widget build(BuildContext context) {
     final ledger = context.watch<Ledger>();
     final theme = Theme.of(context), colors = theme.colorScheme;
+    if (widget.stepsOnly) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('步数设置')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (ledger.profile != null) stepGroup(ledger, theme, colors),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('设置'),
@@ -246,72 +429,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                       ),
                     ]),
-                  if (ledger.profile != null)
-                    group('步数与热量', [
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        secondary: const Icon(Icons.directions_walk),
-                        title: const Text('按步数调整热量'),
-                        subtitle: Text(
-                          ledger.steps.source == null
-                              ? '仅当前角色。开启后从 Health Connect 读取步数，仅保存在本机。'
-                              : '本角色 · 仅存本机\n每天 04:00 换日',
-                        ),
-                        value: ledger.steps.source != null,
-                        onChanged: busy
-                            ? null
-                            : (v) => selectSteps(v ? StepSource.health : null),
-                      ),
-                      if (ledger.steps.source != null) ...[
-                        SegmentedButton<StepSource>(
-                          segments: const [
-                            ButtonSegment(
-                              value: StepSource.health,
-                              label: Text('Health Connect'),
-                            ),
-                            ButtonSegment(
-                              value: StepSource.sensor,
-                              label: Text('手机计步器'),
-                            ),
-                          ],
-                          selected: {ledger.steps.source!},
-                          onSelectionChanged: busy
-                              ? null
-                              : (s) => selectSteps(s.single),
-                        ),
-                        if (ledger.steps.connected)
-                          Text(
-                            ledger.steps.source == StepSource.sensor
-                                ? '已连接手机计步器'
-                                : '已连接 Health Connect',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: colors.primary,
-                            ),
-                          ),
-                        Text(
-                          ledger.steps.summary(
-                            ledger.profile!,
-                            ledger.stepKcal,
-                          ),
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        if (ledger.steps.source == StepSource.sensor)
-                          const Text('仅统计同日两次读数间的差值，可能少计。换日或重启后重新计步。'),
-                        Text(
-                          '日常活动已含 ${formatSteps(includedSteps(ledger.profile!))} 步。超出部分扣除可能重叠的手记运动后，每天最多计入 450 kcal。',
-                        ),
-                        const Text('关闭会清除当日步数。可在系统设置中撤销权限。'),
-                        TextButton.icon(
-                          onPressed: ledger.steps.busy
-                              ? null
-                              : () => ledger.steps.refresh(ask: true),
-                          icon: const Icon(Icons.refresh),
-                          label: Text(
-                            ledger.steps.needsPermission ? '重新授权' : '刷新步数',
-                          ),
-                        ),
-                      ],
-                    ]),
+                  if (ledger.profile != null) stepGroup(ledger, theme, colors),
                   Card(
                     color: colors.primaryContainer,
                     elevation: 0,
@@ -351,10 +469,48 @@ class _SettingsPageState extends State<SettingsPage> {
                   const Padding(
                     padding: EdgeInsets.only(bottom: 12),
                     child: Text(
-                      'AI 分析会将本次描述、所选照片和当日状态发给当前启用的接口。',
+                      '个人 AI 分析会发送描述、所选照片和当日状态（含档案、体重、今日明细与活动档位）。顾问刷新可能自动发送当日状态。切换活动档位不会触发请求，步数读数、来源和通知内容不发送。',
                       style: TextStyle(fontSize: 13),
                     ),
                   ),
+                  if (permissionOwner != null &&
+                      permissionOwner == ledger.profile?.id &&
+                      permissionSession == ledger.session)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      value: tableEnabled,
+                      title: const Text('允许当前角色发送整桌照'),
+                      subtitle: Text(
+                        '${tableDisclosure(tableDest)} 关闭后停止后续发送，已发出的请求无法撤回。',
+                      ),
+                      onChanged: busy || tableDest == null
+                          ? null
+                          : (value) => run(() async {
+                              await TablePermission.set(
+                                permissionOwner!,
+                                value ? tableDest : null,
+                                session: permissionSession,
+                              );
+                              await load();
+                            }),
+                    ),
+                  if (oldGrant &&
+                      permissionOwner != null &&
+                      permissionOwner == ledger.profile?.id &&
+                      permissionSession == ledger.session)
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(() async {
+                              await TablePermission.set(
+                                permissionOwner!,
+                                null,
+                                session: permissionSession,
+                              );
+                              await load();
+                            }),
+                      child: const Text('清除该角色在旧接口的发送许可'),
+                    ),
                   if (busy && stats == null) const LinearProgressIndicator(),
                   if (stats != null && providers.isEmpty)
                     const Padding(

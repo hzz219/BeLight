@@ -47,7 +47,8 @@ class _ReusableMealsState extends State<ReusableMeals> {
 
   @override
   Widget build(BuildContext context) {
-    final (owner, day) = context.select((Ledger l) => (l.profile!.id, l.date));
+    final (owner, day) = context.select((Ledger l) => (l.profile?.id, l.date));
+    if (owner == null) return const SizedBox.shrink();
     final filter = allMeals ? null : widget.meal;
     final key = (owner, day, filter);
     if (loaded != key) {
@@ -68,7 +69,12 @@ class _ReusableMealsState extends State<ReusableMeals> {
             child: const Text('历史记录读取失败，点击重试'),
           );
         }
-        final rows = snapshot.requireData;
+        final rows = snapshot.requireData
+            .where(
+              (r) =>
+                  r.profileId == owner && r.lastLogicalDate.compareTo(day) < 0,
+            )
+            .toList();
         if (widget.banner) {
           return rows.isEmpty ? const SizedBox.shrink() : card(rows.first, day);
         }
@@ -104,6 +110,10 @@ class _ReusableMealsState extends State<ReusableMeals> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                '同日同餐已合并 · 点清单可微调，复用记入${widget.meal}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               Wrap(
                 spacing: 8,
                 children: [

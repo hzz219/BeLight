@@ -59,11 +59,98 @@ class FoodLibrary {
     await batch.commit(noResult: true);
   }
 
+  // foodKey strips ·, so neither a normal food nor legacy statistics can
+  // collide with these owner-specific keys. Existing backups retain both.
+  static String _prefix(int owner) => '·p$owner·';
+  static String _usage(int owner) => '·u$owner·';
+  static String personalKey(int owner, String name) =>
+      '${_prefix(owner)}${foodKey(name)}';
+
+  static final _presetKeys = presets
+      .expand((g) => g)
+      .map((e) => foodKey(e.$1))
+      .toSet();
+
+  static bool _visible(RowData row, int owner) {
+    final key = row['name_key'] as String?;
+    if (key == null) return row['source'] == null;
+    if (key.startsWith('·')) return key.startsWith(_prefix(owner));
+    // The old app could mark even a preset as ai_promoted. Recover preset
+    // labels, but never assign a household's inferred portions to a person.
+    return row['source'] != 'ai_promoted' || _presetKeys.contains(key);
+  }
+
+  static Future<List<Food>> forOwner(DatabaseExecutor db, int owner) async {
+    final rows = await db.query(
+      'food_library',
+      columns: [
+        '*',
+        "(SELECT times FROM ai_food_stats WHERE name_key='${_usage(owner)}' || food_library.id) AS personal_uses",
+        "(SELECT times FROM ai_food_stats WHERE name_key='${_prefix(owner)}' || food_library.name_key) AS recognized_count",
+      ],
+    );
+    final foods = <Food>[];
+    for (final row in rows) {
+      if (!_visible(row, owner)) continue;
+      final scoped = (row['name_key'] as String? ?? '').startsWith(
+        _prefix(owner),
+      );
+      final recognized = row['recognized_count'] as int? ?? 0;
+      foods.add(
+        Food(
+          scoped
+              ? row
+              : {
+                  ...row,
+                  'source': recognized >= 2
+                      ? 'ai_promoted'
+                      : row['source'] == 'ai_promoted'
+                      ? 'preset'
+                      : row['source'],
+                  'use_count':
+                      (row['personal_uses'] as int? ?? 0) +
+                      (recognized >= 2 ? recognized : 0),
+                  'is_favorite': 0,
+                  'last_used_at': null,
+                },
+        ),
+      );
+    }
+    foods.sort((a, b) {
+      final byUses = (b.row['use_count'] as int).compareTo(
+        a.row['use_count'] as int,
+      );
+      return byUses != 0 ? byUses : a.id.compareTo(b.id);
+    });
+    return foods;
+  }
+
+  static Future<void> _increment(
+    DatabaseExecutor tx,
+    String key,
+    String name,
+    int kcal,
+  ) async {
+    final updated = await tx.rawUpdate(
+      'UPDATE ai_food_stats SET times=times+1,total_kcal=total_kcal+? WHERE name_key=?',
+      [kcal, key],
+    );
+    if (updated == 0) {
+      await tx.insert('ai_food_stats', {
+        'name_key': key,
+        'name': name,
+        'times': 1,
+        'total_kcal': kcal,
+      });
+    }
+  }
+
   static Future<List<RowData>> use(
     DatabaseExecutor tx,
     Map<int, double> picks,
-    DateTime now,
-  ) async {
+    DateTime now, {
+    int? owner,
+  }) async {
     final rows = <RowData>[];
     for (final entry in picks.entries) {
       final qty = entry.value;
@@ -75,7 +162,7 @@ class FoodLibrary {
         where: 'id=?',
         whereArgs: [entry.key],
       );
-      if (foods.isEmpty) {
+      if (foods.isEmpty || owner == null || !_visible(foods.single, owner)) {
         throw const FormatException('食物库已变更，请重新选择');
       }
       final f = Food(foods.single);
@@ -83,6 +170,9 @@ class FoodLibrary {
         'name': '${f.name} · ${f.portion(qty)}',
         'kcal': f.calories(qty),
       });
+      if (!(f.row['name_key'] as String).startsWith(_prefix(owner))) {
+        await _increment(tx, '${_usage(owner)}${f.id}', f.name, 0);
+      }
       await tx.rawUpdate(
         'UPDATE food_library SET use_count=use_count+1,last_used_at=? WHERE id=?',
         [now.toIso8601String(), f.id],
@@ -94,30 +184,27 @@ class FoodLibrary {
   static Future<void> recognized(
     DatabaseExecutor tx,
     RowData item,
-    DateTime now,
-  ) async {
+    DateTime now, {
+    int? owner,
+  }) async {
+    if (owner == null) return;
     final raw = item['name'] as String,
-        key = foodKey(raw),
+        key = personalKey(owner, raw),
         name = cleanFood(raw);
-    if (key.isEmpty) return;
-    final updated = await tx.rawUpdate(
-      'UPDATE ai_food_stats SET times=times+1,total_kcal=total_kcal+? WHERE name_key=?',
-      [item['kcal'], key],
-    );
-    if (updated == 0) {
-      await tx.insert('ai_food_stats', {
-        'name_key': key,
-        'name': name,
-        'times': 1,
-        'total_kcal': item['kcal'],
-      });
-    }
+    if (foodKey(raw).isEmpty) return;
+    await _increment(tx, key, name, item['kcal'] as int);
     final stat = (await tx.query(
       'ai_food_stats',
       where: 'name_key=?',
       whereArgs: [key],
     )).single;
     if ((stat['times'] as int) < 2) return;
+    final shared = await tx.query(
+      'food_library',
+      where: 'name_key=?',
+      whereArgs: [foodKey(raw)],
+    );
+    if (shared.isNotEmpty && _visible(shared.single, owner)) return;
     final existing = await tx.query(
       'food_library',
       where: 'name_key=?',
@@ -138,7 +225,7 @@ class FoodLibrary {
     } else {
       final first = stat['times'] == 2 ? 2 : 1;
       await tx.rawUpdate(
-        "UPDATE food_library SET source='ai_promoted',use_count=use_count+?,last_used_at=? WHERE name_key=?",
+        "UPDATE food_library SET use_count=use_count+?,last_used_at=? WHERE name_key=?",
         [first, now.toIso8601String(), key],
       );
     }

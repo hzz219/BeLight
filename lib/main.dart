@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
@@ -38,6 +37,7 @@ class PureDeficit extends StatelessWidget {
         supportedLocales: const [Locale('zh', 'CN')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: l.style.theme,
+        darkTheme: l.style.darkTheme,
         themeAnimationDuration: const Duration(milliseconds: 300),
         home: const Landing(),
       ),
@@ -106,7 +106,7 @@ class _LandingState extends State<Landing> {
         : l.style == Style.fire
         ? '训练前后留出用餐时间，记录运动消耗后，剩余可吃额度会相应增加。'
         : '轻量活动可按体感安排，运动后再记下时长与消耗。';
-    return '本地建议 · ${l.remaining >= 0 ? '剩余 ${l.remaining} kcal' : '已超出今日预算 ${-l.remaining} kcal'}。$next';
+    return '本地建议 · $next';
   }
 
   Future<void> refresh() async {
@@ -133,6 +133,7 @@ class _LandingState extends State<Landing> {
       return ProfileForm(settings: settings);
     }
     return Dashboard(
+      key: ValueKey((l.profile!.id, l.session)),
       settings: settings,
       history: () => Navigator.push(
         context,
@@ -141,11 +142,6 @@ class _LandingState extends State<Landing> {
       weight: () => recordWeight(context),
       refresh: refresh,
       details: (m) => showDetails(context, m),
-      styleChanged: (style) async {
-        if (style == l.style) return;
-        HapticFeedback.lightImpact();
-        await l.setStyle(style);
-      },
       openEntry:
           ({bool consult = false, bool photo = false, String? category}) =>
               openComposer(
@@ -154,7 +150,12 @@ class _LandingState extends State<Landing> {
                 photo: photo,
                 category: category,
               ),
-      advice: l.visibleAdvice.isNotEmpty
+      advice:
+          l.visibleAdvice.isNotEmpty &&
+              !RegExp(
+                r'(?:剩余|还能吃|还可|可摄入|预算|额度|缺口|热量|超出).{0,12}\d|\d+\s*(?:千卡|大卡|kcal)',
+                caseSensitive: false,
+              ).hasMatch(l.visibleAdvice)
           ? l.visibleAdvice
           : l.adviceBusy
           ? '正在根据当前账本更新「${l.style.label}」建议…'

@@ -102,3 +102,64 @@ int? minutesIn(String name) {
 
 String logTable(String category) =>
     category == '运动' ? 'exercise_logs' : 'meal_logs';
+
+enum TableAmount { less, usual, more, recordOnly }
+
+class TableBasis {
+  final String id, label;
+  final int kcal;
+  final bool generic, includesStaple;
+  const TableBasis({
+    required this.id,
+    required this.label,
+    required this.kcal,
+    this.generic = false,
+    this.includesStaple = true,
+  });
+}
+
+class TableReading {
+  final String advice;
+  final List<String> dishes;
+  final bool uncertain;
+  const TableReading({
+    required this.advice,
+    this.dishes = const [],
+    this.uncertain = false,
+  });
+}
+
+class TableMeal {
+  final int owner;
+  final String day, meal, token, advice, status, source, basisId;
+  final List<String> dishes;
+  final bool hasPhoto, covered, uncertain, includesStaple;
+  final int recordedKcal;
+  int get additionalKcal => math.max(0, (kcal ?? 0) - recordedKcal);
+  String get stapleLabel => includesStaple ? '已含平常主食' : '参考餐未注明主食';
+  String get creditLabel => '同餐已记 $recordedKcal 千卡，暂估只补 $additionalKcal 千卡';
+  bool get canEstimate =>
+      !covered && !uncertain && status == 'ready' && basisId.isNotEmpty;
+  final TableAmount amount;
+  final int? kcal, low, high;
+  const TableMeal({
+    required this.owner,
+    required this.day,
+    required this.meal,
+    required this.token,
+    this.advice = '按平常的量盛饭，先选喜欢的菜，吃够了就停。',
+    this.dishes = const [],
+    this.status = 'local',
+    this.hasPhoto = false,
+    this.recordedKcal = 0,
+    this.includesStaple = true,
+    this.covered = false,
+    this.uncertain = false,
+    this.amount = TableAmount.usual,
+    this.kcal,
+    this.low,
+    this.high,
+    this.source = '',
+    this.basisId = '',
+  });
+}

@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:pure_deficit/database.dart';
 import 'package:pure_deficit/domain.dart';
 import 'package:pure_deficit/ledger.dart';
+import 'package:pure_deficit/slide_deck.dart';
 import 'package:pure_deficit/main.dart';
 
 class _Offline extends HttpOverrides {
@@ -85,7 +86,7 @@ void main() {
     await seed(yesterday, '19:00', '运动', '快走', 200);
     await seed('2026-11-02', '10:00', '加餐', '三十天边界', 1);
     await seed('2026-11-01', '10:00', '加餐', '已过期', 1);
-    await seed('2026-11-25', '08:00', '早餐', '七天边界', 2);
+    await seed('2026-11-25', '08:00', '早餐', '七天边界鸡蛋三明治', 320);
     await seed(today, '08:00', '加餐', '今天的记录', 3);
     await seed(yesterday, '13:00', '午餐', '另一角色', 4, owner: 2);
     await db.insert('days', {
@@ -122,7 +123,7 @@ void main() {
       mealType: meal,
       currentLogicalDate: today,
     );
-    expect((await latest('早餐'))!.summary, '七天边界');
+    expect((await latest('早餐'))!.summary, '七天边界鸡蛋三明治');
     expect(await latest('加餐'), isNull);
     expect(await db.query('api_usage_logs'), isEmpty);
 
@@ -148,6 +149,27 @@ void main() {
       }
       await t.tap(finder);
       await t.pumpAndSettle();
+    }
+
+    // The table selector can also say 午餐. Target the actual food card,
+    // returning from the exercise page before looking for its children.
+    final records = find.byWidgetPredicate(
+      (w) => w is SlideDeck && w.name == '今日记录',
+    );
+    Future<void> showMeals() async {
+      final first = find.descendant(
+        of: records,
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == '今日记录第1页',
+        ),
+      );
+      await tap(first);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> openLunch() async {
+      await showMeals();
+      await tap(find.descendant(of: records, matching: find.text('午餐')));
     }
 
     Future<void> press(String text) async {
@@ -188,10 +210,10 @@ void main() {
     }
 
     await press('+ 记录午餐');
-    expect(find.text('昨天午餐：青菜'), findsOneWidget);
-    await press('昨天午餐：青菜');
+    expect(find.text('昨天午餐：米饭、青菜'), findsOneWidget);
+    await press('昨天午餐：米饭、青菜');
     expect(find.text('微调后入账'), findsOneWidget);
-    expect(find.text('合计 40 kcal'), findsOneWidget);
+    expect(find.text('合计 140 kcal'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(ledger.forMeal('午餐'), isEmpty);
@@ -212,21 +234,15 @@ void main() {
     expect(ledger.forMeal('晚餐'), isEmpty);
     expect(ledger.forMeal('午餐').every((i) => i['comment'] == '原评语'), isTrue);
     now = now.add(const Duration(seconds: 1));
-    if (find.text('午餐').evaluate().isEmpty) {
-      await tap(find.bySemanticsLabel('今日记录第1页'));
-    }
-    await press('午餐');
+    await openLunch();
     expect(find.text('午餐明细'), findsOneWidget);
     await press('追加食物');
     await press('复用');
     await waitForCommit(appended: true);
-    expect(sumCalories(ledger.forMeal('午餐')), 450);
+    expect(sumCalories(ledger.forMeal('午餐')), 550);
 
     now = now.add(const Duration(seconds: 1));
-    if (find.text('午餐').evaluate().isEmpty) {
-      await tap(find.bySemanticsLabel('今日记录第1页'));
-    }
-    await press('午餐');
+    await openLunch();
     await press('追加食物');
     await press('历史同款');
     await press('全部餐次');
@@ -241,12 +257,13 @@ void main() {
     await press('保存');
     await press('确认入账');
     await waitForCommit(appended: true);
-    expect(sumCalories(ledger.forMeal('午餐')), 650);
+    expect(sumCalories(ledger.forMeal('午餐')), 750);
     expect((await latest('晚餐'))!.totalKcal, 410);
 
     final intakeBeforeSnacks = ledger.eaten;
     for (var i = 0; i < 2; i++) {
       now = now.add(const Duration(minutes: 1));
+      await showMeals();
       await tap(find.byTooltip('添加零食'));
       await t.enterText(find.byType(TextField).hitTestable(), '水煮蛋');
       FocusManager.instance.primaryFocus?.unfocus();
@@ -259,6 +276,7 @@ void main() {
     expect(snacks, hasLength(2));
     final snackKcal = sumCalories(snacks);
     expect(ledger.eaten, intakeBeforeSnacks + snackKcal);
+    await showMeals();
     await press('2 次 · $snackKcal kcal');
     expect(find.text('零食明细'), findsOneWidget);
     await t.binding.handlePopRoute();
@@ -280,7 +298,7 @@ void main() {
     await tap(find.byTooltip('按日期查看'));
     await press('确定');
     expect(find.text('零食'), findsOneWidget);
-    expect(find.text('650 kcal'), findsOneWidget);
+    expect(find.text('750 kcal'), findsOneWidget);
     expect(find.text('番茄'), findsOneWidget);
     await press('体重变化');
     expect(find.text('记录今日体重'), findsNothing);
@@ -318,6 +336,8 @@ void main() {
     await image.delete();
     now = now.add(const Duration(seconds: 1));
     await ledger.reuseMealLog(source: withPhoto, targetMealType: '晚餐');
+    // A repeated identical batch stays in the ledger, but it is ambiguous
+    // as a reusable meal. The next eligible day has no photo.
     expect((await photoResult())!.imagePath, isNull);
     expect(offline.attempts, 0);
     expect(await db.query('api_usage_logs'), isEmpty);

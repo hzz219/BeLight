@@ -12,6 +12,7 @@ import 'package:pure_deficit/ai_draft.dart';
 import 'package:pure_deficit/database.dart';
 import 'package:pure_deficit/entry_sheet.dart';
 import 'package:pure_deficit/ledger.dart';
+import 'package:pure_deficit/slide_deck.dart';
 import 'package:pure_deficit/main.dart';
 
 void main() {
@@ -33,7 +34,8 @@ void main() {
                 {'name': '米饭 半碗', 'kcal': 100},
               ],
               'category': '晚餐',
-              'comment': '已扣除剩余',
+              'shared_table': false,
+              'comment': '已扣除没吃完的部分',
               'next_meal_advice': '按实际摄入更新',
             }
           : {'advice': '建议已刷新'};
@@ -87,6 +89,25 @@ void main() {
       'category': '午餐',
       'name': '青菜',
       'kcal': 40,
+      'comment': '',
+      'warning': 0,
+    });
+    // A side by itself is not a complete meal to reuse.
+    expect(
+      await ledger.getLatestSameMeal(
+        profileId: 1,
+        mealType: '午餐',
+        currentLogicalDate: '2026-12-03',
+      ),
+      isNull,
+    );
+    await store.db.insert('meal_logs', {
+      'profile_id': 1,
+      'logical_date': '2026-12-02',
+      'created': '2026-12-02T12:05:00',
+      'category': '午餐',
+      'name': '鸡肉饭',
+      'kcal': 200,
       'comment': '',
       'warning': 0,
     });
@@ -158,15 +179,29 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    Future<void> press(String label) => tap(find.text(label));
-    final sheet = find.byType(MealDetailSheet);
-    Future<void> openLunch() async {
-      if (find.text('午餐').evaluate().isEmpty) {
-        await tap(find.bySemanticsLabel('今日记录第1页'));
-      }
-      await press('午餐');
+    // The table selector can also say 午餐. Target the actual food card,
+    // returning from the exercise page before looking for its children.
+    final records = find.byWidgetPredicate(
+      (w) => w is SlideDeck && w.name == '今日记录',
+    );
+    Future<void> showMeals() async {
+      final first = find.descendant(
+        of: records,
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == '今日记录第1页',
+        ),
+      );
+      await tap(first);
+      await t.pumpAndSettle();
     }
 
+    Future<void> openLunch() async {
+      await showMeals();
+      await tap(find.descendant(of: records, matching: find.text('午餐')));
+    }
+
+    Future<void> press(String label) => tap(find.text(label));
+    final sheet = find.byType(MealDetailSheet);
     Future<void> append() => press('追加食物');
     await openLunch();
     expect(sheet, findsOneWidget);
@@ -221,14 +256,14 @@ void main() {
     await press('复用');
     await until(
       () =>
-          ledger.eaten == base + 140 &&
+          ledger.eaten == base + 340 &&
           find.byType(BottomSheet).evaluate().length == 1,
     );
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await openLunch();
     expect(sheet, findsOneWidget);
-    for (final name in ['豆腐', '米饭 半碗', '青菜', '已扣除剩余']) {
+    for (final name in ['豆腐', '米饭 半碗', '青菜', '鸡肉饭', '已扣除没吃完的部分']) {
       expect(
         find.descendant(of: sheet, matching: find.text(name)),
         findsOneWidget,
@@ -238,7 +273,7 @@ void main() {
     await t.enterText(find.byType(TextFormField).first, '米饭 60 克');
     await t.enterText(find.byType(TextFormField).last, '70');
     await press('保存');
-    await until(() => ledger.eaten == base + 110);
+    await until(() => ledger.eaten == base + 310);
     Future<void> removeFirst() async {
       await tap(
         find.descendant(of: sheet, matching: find.byTooltip('删除')).first,
@@ -247,30 +282,26 @@ void main() {
     }
 
     await removeFirst();
-    await until(() => ledger.eaten == base + 30);
+    await until(() => ledger.eaten == base + 230);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     final names = ledger.forMeal('午餐').map((r) => r['name']).join('、');
-    if (find.text('午餐').evaluate().isEmpty) {
-      await tap(find.bySemanticsLabel('今日记录第1页'));
-    }
+    await showMeals();
     expect(find.text(names), findsOneWidget);
-    expect(find.text('${base + 30}'), findsWidgets);
+    expect(find.text('${base + 230}'), findsWidgets);
     await tap(find.byTooltip('历史日历'));
     await press(ledger.date);
-    expect(find.text('${base + 30} kcal'), findsOneWidget);
-    expect(find.text('已扣除剩余'), findsOneWidget);
+    expect(find.text('${base + 230} kcal'), findsOneWidget);
+    expect(find.text('已扣除没吃完的部分'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await openLunch();
-    for (var remaining = 2; remaining >= 0; remaining--) {
+    for (var remaining = 3; remaining >= 0; remaining--) {
       await removeFirst();
       await until(() => ledger.forMeal('午餐').length == remaining);
     }
     await until(() => sheet.evaluate().isEmpty);
-    if (find.text('+ 记录午餐').evaluate().isEmpty) {
-      await tap(find.bySemanticsLabel('今日记录第1页'));
-    }
+    await showMeals();
     expect(find.text('+ 记录午餐'), findsOneWidget);
     expect(ledger.eaten, 0);
     await until(() => !ledger.adviceBusy);

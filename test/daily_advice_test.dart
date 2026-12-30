@@ -14,6 +14,7 @@ import 'package:pure_deficit/domain.dart';
 import 'package:pure_deficit/ledger.dart';
 import 'package:pure_deficit/main.dart';
 import 'package:pure_deficit/theme.dart';
+import 'package:pure_deficit/steps.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -73,20 +74,90 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  test('04:00 跨日、重新启动和新角色继承最后选择的超级运动', () async {
-    expect(ledger.style, Style.light);
-    await ledger.setStyle(Style.fire);
+  Future<void> correct(int? count) async {
     expect(
-      (await SharedPreferences.getInstance()).getString('last_selected_style'),
-      'fire',
+      await ledger.steps.correct(count, ledger.steps.binding, now),
+      isTrue,
     );
+  }
+
+  test('活动状态只取已记运动和去重步数，阈值包含边界', () {
+    for (final (count, kcal, name, expected) in [
+      (0, 0, '走路', Style.calm),
+      (4999, 0, '走路', Style.calm),
+      (5000, 0, '走路', Style.light),
+      (9999, 0, '走路', Style.light),
+      (10000, 0, '走路', Style.fire),
+      (4000, 120, '步行', Style.calm),
+      (4000, 120, '未知', Style.calm),
+      (4000, 30, '骑行', Style.light),
+      (5000, 150, '游泳', Style.fire),
+      (0, 149, '力量', Style.calm),
+      (0, 150, '力量', Style.light),
+      (0, 299, '力量', Style.light),
+      (0, 300, '力量', Style.fire),
+    ]) {
+      expect(
+        activityStyle(count == 0 ? null : count, [
+          {'name': name, 'kcal': kcal},
+        ]),
+        expected,
+      );
+    }
+  });
+
+  test('同热量改运动类型、删除、步数更正和撤销不会额外改变预算', () async {
+    final budget = ledger.todayBudget;
+    await correct(4000);
+    await ledger.add(
+      [
+        {'name': '骑行', 'kcal': 30},
+      ],
+      '运动',
+      '',
+      false,
+    );
+    await settled();
+    expect(ledger.style, Style.light);
+    expect(ledger.todayBudget, budget + 30 + ledger.stepKcal);
+    await ledger.edit(ledger.forMeal('运动').single, {'name': '跑步', 'kcal': 30});
+    await settled();
+    expect(ledger.style, Style.calm);
+    expect(ledger.visibleAdvice, isEmpty);
+    await ledger.checkDate();
+    expect(requests.last['今日风格'], Style.calm.label);
+    await ledger.edit(ledger.forMeal('运动').single, {'name': '跑步', 'kcal': 300});
+    await settled();
+    expect(ledger.style, Style.fire);
+    expect(ledger.todayBudget, budget + 300);
+    await ledger.remove(ledger.forMeal('运动').single);
+    await settled();
+    expect(ledger.style, Style.calm);
+    await correct(10000);
+    expect(ledger.style, Style.fire);
+    await correct(5000);
+    expect(ledger.style, Style.light);
+    await correct(null);
+    expect(ledger.style, Style.calm);
+    expect(ledger.todayBudget, budget);
+  });
+
+  test('04:00 跨日、重新启动和新角色按当前活动重算，忽略旧选择', () async {
+    SharedPreferences.setMockInitialValues({'last_selected_style': 'fire'});
+    await store.db.update('days', {'style': 'fire'});
+    await ledger.reload();
+    expect(ledger.style, Style.calm);
+    await correct(10000);
+    expect(ledger.style, Style.fire);
     now = DateTime(2026, 12, 3, 3, 59);
     await ledger.checkDate();
     expect(ledger.date, '2026-12-02');
+    expect(ledger.style, Style.fire);
     now = now.add(const Duration(minutes: 1));
     await ledger.checkDate();
     await settled();
-    expect(ledger.style, Style.fire);
+    expect(ledger.style, Style.calm);
+    await correct(12000);
     expect(ledger.date, '2026-12-03');
     ledger.dispose();
     ledger = Ledger(
@@ -100,7 +171,10 @@ void main() {
       ..remove('id');
     await ledger.saveProfile({...profile, 'name': '第二角色'}, 70);
     await settled();
+    expect(ledger.style, Style.calm);
+    await ledger.select(1);
     expect(ledger.style, Style.fire);
+    await settled();
   });
 
   test('快捷、历史复用、运动、编辑和删除分别按最终账本刷新；仅改名不请求', () async {
@@ -156,7 +230,7 @@ void main() {
     );
     await settled();
     expect(requests.length, 6, reason: '仅条目数变化');
-    expect(requests.every((s) => s['今日风格'] == Style.light.label), isTrue);
+    expect(requests.every((s) => s['今日风格'] == Style.calm.label), isTrue);
     final backup = await store.exportJson();
     await store.importJson(backup);
     await ledger.reload();
@@ -191,20 +265,20 @@ void main() {
     expect(requests.length, 4);
   });
 
-  test('快速路过风格零次、停留一次、命中缓存零次；新账后按需刷新其他风格', () async {
+  test('步数切档和停留均不触发请求，正常刷新按档命中缓存', () async {
     await ledger.checkDate();
-    await ledger.setStyle(Style.calm);
+    await correct(5000);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    await ledger.setStyle(Style.fire);
+    await correct(10000);
     expect(ledger.visibleAdvice, isEmpty);
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    await Future<void>.delayed(const Duration(milliseconds: 1700));
     expect(requests.length, 1);
-    await settled();
+    await ledger.checkDate();
     expect(requests.map((s) => s['今日风格']), [
-      Style.light.label,
+      Style.calm.label,
       Style.fire.label,
     ]);
-    await ledger.setStyle(Style.light);
+    await correct(0);
     expect(ledger.visibleAdvice, '建议 1');
     await ledger.add(
       [
@@ -216,9 +290,10 @@ void main() {
     );
     await settled();
     expect(requests.length, 3);
-    await ledger.setStyle(Style.fire);
+    await correct(10000);
     expect(ledger.visibleAdvice, isEmpty);
-    await settled();
+    expect(requests.length, 3);
+    await ledger.checkDate();
     expect(requests.length, 4);
     expect(requests.last['今日风格'], Style.fire.label);
   });
@@ -313,14 +388,15 @@ void main() {
 
     final slowStyle = nextReply = Completer<String>();
     final manual = ledger.refreshAdviceManually();
-    await ledger.setStyle(Style.fire);
-    await settled();
+    await correct(10000);
+    expect(ledger.visibleAdvice, isEmpty);
+    await ledger.checkDate();
     expect(ledger.visibleAdvice, '建议 4');
-    slowStyle.complete('轻量运动专属建议');
+    slowStyle.complete('日常专属建议');
     await manual;
     expect(ledger.visibleAdvice, '建议 4');
-    await ledger.setStyle(Style.light);
-    expect(ledger.visibleAdvice, '轻量运动专属建议');
+    await correct(0);
+    expect(ledger.visibleAdvice, '日常专属建议');
     expect(requests.length, 4);
   });
 

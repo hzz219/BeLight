@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'motion.dart';
+import 'package:flutter/rendering.dart';
 
 class SlideDeck extends StatefulWidget {
   final String name;
   final double height;
+  final bool fitPage;
   final List<Widget> pages;
   final int initialPage;
   final ValueChanged<int>? onChanged;
@@ -11,6 +13,7 @@ class SlideDeck extends StatefulWidget {
     super.key,
     required this.name,
     required this.height,
+    this.fitPage = false,
     required this.pages,
     this.initialPage = 0,
     this.onChanged,
@@ -24,6 +27,7 @@ class _SlideDeckState extends State<SlideDeck> {
     initialPage: widget.initialPage,
     keepPage: false,
   );
+  final heights = <int, double>{};
   late int page = widget.initialPage;
   @override
   void didUpdateWidget(SlideDeck old) {
@@ -52,7 +56,9 @@ class _SlideDeckState extends State<SlideDeck> {
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          height: widget.height,
+          height: widget.fitPage
+              ? heights[page] ?? widget.height
+              : widget.height,
           child: Overscroll3DTilt(
             axis: Axis.horizontal,
             child: PageView(
@@ -66,7 +72,19 @@ class _SlideDeckState extends State<SlideDeck> {
               },
               children: [
                 for (final (i, child) in widget.pages.indexed)
-                  TickerMode(enabled: i == page, child: child),
+                  TickerMode(
+                    enabled: i == page,
+                    child: widget.fitPage
+                        ? _MeasuredPage(
+                            onHeight: (height) {
+                              if (mounted && heights[i] != height) {
+                                setState(() => heights[i] = height);
+                              }
+                            },
+                            child: child,
+                          )
+                        : child,
+                  ),
               ],
             ),
           ),
@@ -107,5 +125,39 @@ class _SlideDeckState extends State<SlideDeck> {
         ),
       ],
     );
+  }
+}
+
+// PageView gives its children a tight viewport. Lay out the board at its
+// natural height and resize the viewport after layout, including font changes.
+class _MeasuredPage extends SingleChildRenderObjectWidget {
+  final ValueChanged<double> onHeight;
+  const _MeasuredPage({required this.onHeight, required super.child});
+  @override
+  _PageBox createRenderObject(BuildContext context) => _PageBox(onHeight);
+  @override
+  void updateRenderObject(BuildContext context, _PageBox renderObject) {
+    renderObject.onHeight = onHeight;
+  }
+}
+
+class _PageBox extends RenderProxyBox {
+  _PageBox(this.onHeight);
+  ValueChanged<double> onHeight;
+  double? previous;
+  @override
+  void performLayout() {
+    size = constraints.biggest;
+    child!.layout(
+      BoxConstraints.tightFor(width: size.width),
+      parentUsesSize: true,
+    );
+    final height = child!.size.height;
+    if (previous != height) {
+      previous = height;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (attached && previous == height) onHeight(height);
+      });
+    }
   }
 }

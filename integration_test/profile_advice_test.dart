@@ -19,6 +19,10 @@ import 'package:pure_deficit/ledger.dart';
 import 'package:pure_deficit/main.dart';
 import 'package:pure_deficit/profiles.dart';
 
+// Distinct mock replies let us check cache order without introducing
+// numbers, which are intentionally excluded from AI advice.
+String _tag(int index) => String.fromCharCode(64 + index);
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -55,7 +59,7 @@ void main() {
           'choices': [
             {
               'message': {
-                'content': jsonEncode({'advice': '计划建议 $sequence'}),
+                'content': jsonEncode({'advice': '计划建议 ${_tag(sequence)}'}),
               },
             },
           ],
@@ -220,7 +224,7 @@ void main() {
     }
 
     Future<void> expectFresh(int sequence) async {
-      final message = '计划建议 $sequence';
+      final message = '计划建议 ${_tag(sequence)}';
       await until(
         () => ledger.visibleAdvice == message && !ledger.adviceBusy,
         '首页展示最新计划建议',
@@ -317,7 +321,7 @@ void main() {
     expect(snapshots, hasLength(2));
     await backToHome();
     await until(
-      () => snapshots.length == 3 && ledger.visibleAdvice == '计划建议 3',
+      () => snapshots.length == 3 && ledger.visibleAdvice == '计划建议 C',
       '旧请求仍在等待时，新计划已完成刷新',
     );
     oldResponse.complete();

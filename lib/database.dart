@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import 'api_store.dart';
 import 'domain.dart';
 import 'food_library.dart';
+import 'meal_history.dart';
 import 'daily_advice.dart';
 export 'api_store.dart';
 
@@ -12,7 +13,7 @@ class LocalDb {
   final Database db;
   late final apis = ApiStore(db);
   LocalDb(this.db);
-  static const version = 6;
+  static const version = 8;
   static const _logFields =
       'id,profile_id,logical_date,category,name,kcal,comment,warning,created';
   static const _entriesView =
@@ -107,7 +108,11 @@ class LocalDb {
       }
       if (needsAdviceCache) await ApiStore.createTables(db);
     }
-    if (oldVersion < 5 && newVersion >= 5) {
+    // Re-running old migrations must not rebuild a v6 table and erase notes.
+    final hasNotes = (await db.rawQuery(
+      'PRAGMA table_info(meal_logs)',
+    )).any((c) => c['name'] == 'note');
+    if (!hasNotes && oldVersion < 5 && newVersion >= 5) {
       // SQLite requires rebuilding the table to extend a CHECK constraint.
       await db.execute('''CREATE TABLE meal_logs_new(
         id INTEGER PRIMARY KEY,
@@ -129,7 +134,7 @@ class LocalDb {
       );
       await db.execute(_entriesView);
     }
-    if (oldVersion < 6 && newVersion >= 6) {
+    if (!hasNotes && oldVersion < 6 && newVersion >= 6) {
       await db.execute(
         "ALTER TABLE meal_logs ADD COLUMN note TEXT NOT NULL DEFAULT ''",
       );
@@ -138,14 +143,118 @@ class LocalDb {
         "CREATE VIEW entries AS SELECT $_logFields,NULL AS duration_minutes,note FROM meal_logs UNION ALL SELECT $_logFields,duration_minutes,'' AS note FROM exercise_logs",
       );
     }
+    if (oldVersion < 7 && newVersion >= 7) {
+      await db.execute('''CREATE TABLE IF NOT EXISTS table_meals(
+        profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        logical_date TEXT NOT NULL,
+        meal TEXT NOT NULL CHECK(meal IN ('早餐','午餐','晚餐')),
+        token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+        photo BLOB,
+        status TEXT NOT NULL CHECK(status IN ('local','pending','failed','ready')),
+        advice TEXT NOT NULL DEFAULT '', dishes TEXT NOT NULL DEFAULT '[]',
+        amount TEXT NOT NULL CHECK(amount IN ('less','usual','more','recordOnly')),
+        covered INTEGER NOT NULL CHECK(covered IN (0,1)),
+        uncertain INTEGER NOT NULL DEFAULT 0 CHECK(uncertain IN (0,1)),
+        basis TEXT NOT NULL, source TEXT NOT NULL,
+        center INTEGER NOT NULL CHECK(center BETWEEN 0 AND 5000),
+        spread INTEGER NOT NULL CHECK(spread BETWEEN 0 AND 5000),
+        PRIMARY KEY(profile_id, logical_date, meal))''');
+      // SQLite may reuse a deleted profile id. Remove its preferences and
+      // scoped food statistics before another family member can inherit them.
+      await db.execute('''CREATE TRIGGER IF NOT EXISTS forget_table_profile
+        AFTER DELETE ON profiles BEGIN
+        DELETE FROM prefs WHERE key GLOB 'table_basis:' || OLD.id || ':*'
+          OR key GLOB 'table_receipt:' || OLD.id || ':*'
+          OR key GLOB 'meal_image:' || OLD.id || ':*'
+          OR key GLOB 'walk:' || OLD.id || ':*'
+          OR key IN ('table_capture','pending_photo','confirmed_ai_' || OLD.id,'steps:' || OLD.id);
+        INSERT OR REPLACE INTO prefs(key,value) VALUES('session:' || OLD.id, CAST(random() AS TEXT));
+        DELETE FROM food_library WHERE name_key GLOB '·p' || OLD.id || '·*';
+        DELETE FROM ai_food_stats WHERE name_key GLOB '·p' || OLD.id || '·*'
+          OR name_key GLOB '·u' || OLD.id || '·*';
+        END''');
+    }
+    if (oldVersion < 8 && newVersion >= 8) {
+      // The first trial treated even one glass of water as a whole meal.
+      await db.execute('DROP TRIGGER IF EXISTS cover_table_meal');
+      if (!(await db.rawQuery(
+        'PRAGMA table_info(table_meals)',
+      )).any((c) => c['name'] == 'staple')) {
+        await db.execute(
+          'ALTER TABLE table_meals ADD COLUMN staple INTEGER NOT NULL DEFAULT 0 CHECK(staple IN (0,1))',
+        );
+        await db.execute(
+          "UPDATE table_meals SET staple=1 WHERE basis GLOB 'example:*'",
+        );
+      }
+    }
   }
+
+  static Future<bool> hasFormalMeal(
+    DatabaseExecutor tx,
+    int owner,
+    String day,
+    String meal,
+  ) async {
+    final rows = await tx.query(
+      'meal_logs',
+      columns: ['name', 'kcal', 'note'],
+      where: 'profile_id=? AND logical_date=? AND category=?',
+      whereArgs: [owner, day, meal],
+    );
+    return hasMainMeal(meal, rows);
+  }
+
+  static Future<void> coverIfComplete(
+    DatabaseExecutor tx,
+    int owner,
+    String day,
+    String meal,
+  ) async {
+    if (!mainMealSlots.contains(meal) ||
+        !await hasFormalMeal(tx, owner, day, meal)) {
+      return;
+    }
+    await tx.update(
+      'table_meals',
+      {'covered': 1},
+      where: 'profile_id=? AND logical_date=? AND meal=?',
+      whereArgs: [owner, day, meal],
+    );
+  }
+
+  static const _tableFields = [
+    'profile_id',
+    'logical_date',
+    'meal',
+    'status',
+    'advice',
+    'dishes',
+    'amount',
+    'covered',
+    'uncertain',
+    'basis',
+    'source',
+    'center',
+    'spread',
+    'staple',
+  ];
+  static final _basisKey = RegExp(r'^table_basis:[0-9]+:(早餐|午餐|晚餐)$');
 
   static Future<LocalDb> open({String filename = 'pure_deficit.db'}) async {
     final db = await openDatabase(
       path.join(await getDatabasesPath(), filename),
       version: version,
       onUpgrade: upgrade,
-      onConfigure: (db) => db.execute('PRAGMA foreign_keys=ON'),
+      onOpen: (db) =>
+          db.execute("""CREATE TRIGGER IF NOT EXISTS forget_step_counter
+        AFTER DELETE ON profiles BEGIN
+        DELETE FROM prefs WHERE key IN ('counter:' || OLD.id,'continuous:' || OLD.id);
+        END"""),
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys=ON');
+        await db.rawQuery('PRAGMA secure_delete=ON');
+      },
       onCreate: (db, _) async {
         await db.execute(
           """CREATE TABLE profiles(id INTEGER PRIMARY KEY,name TEXT NOT NULL CHECK(length(trim(name))>0),sex TEXT NOT NULL CHECK(sex IN ('男','女')),age INTEGER NOT NULL CHECK(age BETWEEN 1 AND 120),height REAL NOT NULL CHECK(height>0),start REAL NOT NULL,target REAL NOT NULL CHECK(target>0 AND target<start),days INTEGER CHECK(days>0),activity REAL NOT NULL CHECK(activity IN (1.2,1.35,1.5)),diet TEXT NOT NULL,limits TEXT NOT NULL,began TEXT NOT NULL)""",
@@ -188,33 +297,19 @@ class LocalDb {
   }) async {
     if (days <= 0) return [];
     final filter = mealType?.trim();
+    final before = currentLogicalDate ?? logicalDate();
     final rows = await _recentMealRows(
       profileId,
-      currentLogicalDate ?? logicalDate(),
+      before,
       days,
       filter == null || filter.isEmpty ? null : filter,
     );
-    // One checkout writes one row per item with a shared creation timestamp.
-    final batches = <(String, String, String), List<RowData>>{};
-    for (final row in rows) {
-      final key = (
-        row['logical_date'] as String,
-        row['category'] as String,
-        row['created'] as String,
-      );
-      (batches[key] ??= []).add(row);
-    }
-    final latest = <String, List<RowData>>{}, counts = <String, int>{};
-    for (final batch in batches.values) {
-      final parts = [
-        for (final item in batch)
-          jsonEncode([foodKey(item['name'] as String), item['kcal']]),
-      ]..sort();
-      final signature = jsonEncode(parts);
-      latest.putIfAbsent(signature, () => batch);
-      counts.update(signature, (count) => count + 1, ifAbsent: () => 1);
-    }
-    return [for (final e in latest.entries) _mealLog(e.value, counts[e.key]!)];
+    return reusableHistory(
+      rows,
+      owner: profileId,
+      before: before,
+      meal: filter,
+    );
   }
 
   Future<MealLog?> getLatestSameMeal({
@@ -228,14 +323,13 @@ class LocalDb {
       7,
       mealType,
     );
-    if (rows.isEmpty) return null;
-    final first = rows.first;
-    final batch = rows.takeWhile(
-      (row) =>
-          row['logical_date'] == first['logical_date'] &&
-          row['created'] == first['created'],
-    );
-    return _mealLog(batch.toList(), 1);
+    return reusableHistory(
+      rows,
+      owner: profileId,
+      before: currentLogicalDate,
+      meal: mealType,
+      latestOnly: true,
+    ).firstOrNull;
   }
 
   Future<List<RowData>> _recentMealRows(
@@ -259,25 +353,14 @@ class LocalDb {
     );
   }
 
-  MealLog _mealLog(List<RowData> batch, int count) {
-    final first = batch.first;
-    return MealLog(
-      profileId: first['profile_id'] as int,
-      mealType: first['category'] as String,
-      lastLogicalDate: first['logical_date'] as String,
-      comment: first['comment'] as String,
-      warning: first['warning'] == 1,
-      imagePath: (first['local_image'] ?? first['image_path']) as String?,
-      repeatCount: count,
-      items: [
-        for (final row in batch)
-          {
-            'name': row['name'],
-            'kcal': row['kcal'],
-            if ((row['note'] as String? ?? '').isNotEmpty) 'note': row['note'],
-          },
-      ],
+  // Existing profiles and pre-v7 drafts start at generation zero. A restored
+  // backup never supplies these local generations, even if ids match.
+  static Future<int> sessionFor(DatabaseExecutor db, int owner) async {
+    final rows = await db.rawQuery(
+      "SELECT value FROM prefs WHERE key IN (?, 'session') ORDER BY length(key) DESC LIMIT 1",
+      ['session:$owner'],
     );
+    return int.tryParse(rows.firstOrNull?['value'] as String? ?? '') ?? 0;
   }
 
   Future<String?> pref(String key) async =>
@@ -287,6 +370,17 @@ class LocalDb {
             whereArgs: [key],
           )).firstOrNull?['value']
           as String?;
+  // Once the picker returns, attach its cache path only if this intent has
+  // not been withdrawn by restore, a more recent capture or undo.
+  Future<bool> attachPickerCopy(String expected, String updated) async =>
+      await db.update(
+        'prefs',
+        {'value': updated},
+        where: "key='table_capture' AND value=?",
+        whereArgs: [expected],
+      ) ==
+      1;
+
   Future<void> setPref(String key, String value) => db.insert('prefs', {
     'key': key,
     'value': value,
@@ -297,10 +391,12 @@ class LocalDb {
       data[t] = await tx.query(
         t,
         where: t == 'prefs'
-            ? "key IN ('active','model','url','board_page')"
+            ? "key IN ('active','model','url','board_page') OR key GLOB 'table_basis:*'"
             : null,
       );
     }
+    // Photos, upload permissions, request identifiers and capture intents stay local.
+    data['table_meals'] = await tx.query('table_meals', columns: _tableFields);
     return const JsonEncoder.withIndent('  ').convert(data);
   });
   Future<void> importJson(String raw) async {
@@ -330,6 +426,7 @@ class LocalDb {
       ];
     }
     await db.transaction((tx) async {
+      await tx.delete('table_meals');
       for (final t in tables.reversed) {
         await tx.delete(
           t,
@@ -337,6 +434,9 @@ class LocalDb {
           whereArgs: t == 'prefs' ? [ApiStore.migrationPref] : null,
         );
       }
+      await tx.execute(
+        "INSERT INTO prefs(key,value) VALUES('session',CAST(random() AS TEXT))",
+      );
       for (final t in tables) {
         final schema = await tx.rawQuery('PRAGMA table_info($t)');
         final columns = schema.map((c) => c['name']).toSet();
@@ -426,10 +526,53 @@ class LocalDb {
             DateTime.parse(row['created'] as String);
           }
           if (t == 'prefs' &&
-              !{'active', 'url', 'model', 'board_page'}.contains(row['key'])) {
+              !{'active', 'url', 'model', 'board_page'}.contains(row['key']) &&
+              !_basisKey.hasMatch(row['key'] as String)) {
             throw const FormatException('无法识别的设置');
           }
           await tx.insert(t, row);
+        }
+      }
+      if (data['version'] >= 7) {
+        if (data['table_meals'] is! List) throw const FormatException('缺少合餐记录');
+        for (final item in data['table_meals']) {
+          final row = Map<String, Object?>.from(item as Map);
+          if (data['version'] == 7) {
+            row['staple'] = row['basis'].toString().startsWith('example:')
+                ? 1
+                : 0;
+          }
+          if (row.length != _tableFields.length ||
+              !row.keys.every(_tableFields.contains) ||
+              row.entries.any(
+                (e) =>
+                    const {
+                      'profile_id',
+                      'covered',
+                      'uncertain',
+                      'center',
+                      'spread',
+                      'staple',
+                    }.contains(e.key)
+                    ? e.value is! int
+                    : e.value is! String,
+              ) ||
+              dayKey(DateTime.parse(row['logical_date'] as String)) !=
+                  row['logical_date'] ||
+              jsonDecode(row['dishes'] as String) is! List ||
+              !(jsonDecode(row['dishes'] as String) as List).every(
+                (e) => e is String,
+              )) {
+            throw const FormatException('合餐备份无效');
+          }
+          if (row['status'] == 'pending') row['status'] = 'failed';
+          await tx.insert('table_meals', row);
+          await coverIfComplete(
+            tx,
+            row['profile_id'] as int,
+            row['logical_date'] as String,
+            row['meal'] as String,
+          );
         }
       }
       if (data['version'] == 1) {

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:pure_deficit/api_provider_form.dart';
 import 'package:pure_deficit/api_stats_screen.dart';
@@ -92,6 +94,141 @@ class _Usage extends Fake implements ApiProviderUsage {
 }
 
 void main() {
+  testWidgets('粘贴防抖、搜索原始 ID、保存、重新编辑不回显密钥', (t) async {
+    final store = _Store();
+    const secret = 'offline-test-credential';
+    const id = 'GLM-5.3-Next';
+    var calls = 0;
+    http.Client createClient() => MockClient((request) async {
+      calls++;
+      expect(request.headers['Authorization'], 'Bearer $secret');
+      return http.Response('{"data":[{"id":"GLM-5.3-Next"}]}', 200);
+    });
+    Future<void> open([ApiProvider? provider]) async {
+      await t.pumpWidget(
+        MaterialApp(
+          key: UniqueKey(),
+          home: ApiProviderForm(
+            store: store,
+            createClient: createClient,
+            provider: provider,
+            initialKey: provider == null ? '' : store.apis.saved!.$5,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    Future<void> tap(Finder finder) async {
+      await t.ensureVisible(finder);
+      await t.pumpAndSettle();
+      await t.tap(finder);
+      await t.pumpAndSettle();
+    }
+
+    final fields = find.byType(TextFormField);
+    await open();
+    await tap(find.text('智谱'));
+    await t.enterText(fields.at(2), 'partial');
+    await t.pump(const Duration(seconds: 1));
+    await t.enterText(fields.at(2), '');
+    await t.enterText(fields.at(2), secret);
+    await t.pump(const Duration(milliseconds: 500));
+    expect(calls, 0);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    expect(calls, 1);
+    expect(t.widget<TextFormField>(fields.at(3)).controller!.text, isEmpty);
+    await tap(find.byTooltip('选择模型'));
+    await t.enterText(find.byType(TextField).last, 'glm53n');
+    await t.pumpAndSettle();
+    expect(find.text(id), findsOneWidget);
+    expect(find.text('glm-5.3-flash'), findsNothing);
+    await tap(find.byTooltip('清空搜索'));
+    expect(find.text('常用备选 · 未验证权限'), findsOneWidget);
+    await tap(find.text(id));
+    await tap(find.text('保存配置'));
+    final saved = store.apis.saved!;
+    expect(saved.$4, id);
+    await open(
+      ApiProvider.fromRow({
+        'id': 'saved',
+        'name': saved.$2,
+        'base_url': saved.$3,
+        'model_name': saved.$4,
+        'is_active': 1,
+      }),
+    );
+    expect(calls, 1);
+    expect(t.widget<TextFormField>(fields.at(2)).controller!.text, isEmpty);
+    await tap(find.byTooltip('选择模型'));
+    expect(calls, 2);
+    expect(
+      t.widget<ListTile>(find.widgetWithText(ListTile, id)).selected,
+      isTrue,
+    );
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await tap(find.text('保存配置'));
+    expect(store.apis.saved, ('saved', saved.$2, saved.$3, id, secret));
+  });
+
+  testWidgets('窄屏大字深色，换源取消防抖，失败只显示备选，页内可重试', (t) async {
+    t.view.physicalSize = const Size(320, 680);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetViewInsets);
+    var calls = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        theme: Style.calm.darkTheme,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.4)),
+          child: child!,
+        ),
+        home: ApiProviderForm(
+          store: _Store(),
+          createClient: () => MockClient((r) async {
+            calls++;
+            return calls == 1
+                ? http.Response('sensitive-error', 403)
+                : http.Response('{"data":[{"id":"new-model"}]}', 200);
+          }),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final field = find.byType(TextFormField).at(2);
+    await t.tap(find.text('OpenAI'));
+    await t.pump();
+    await t.enterText(field, 'old-credential-synthetic');
+    await t.tap(find.text('智谱'));
+    await t.pump(const Duration(seconds: 1));
+    expect(calls, 0);
+    expect(t.widget<TextFormField>(field).controller!.text, isEmpty);
+    await t.enterText(field, 'new-credential-synthetic');
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    final picker = find.byTooltip('选择模型');
+    await t.ensureVisible(picker);
+    await t.pumpAndSettle();
+    await t.tap(picker);
+    await t.pumpAndSettle();
+    expect(find.textContaining('sensitive-error'), findsNothing);
+    expect(find.text('glm-5.3-flash'), findsOneWidget);
+    await t.tap(find.text('重试'));
+    await t.pumpAndSettle();
+    expect(calls, 2);
+    t.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await t.enterText(find.byType(TextField).last, 'newmodel');
+    await t.pumpAndSettle();
+    expect(find.text('new-model'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('320 宽首用智谱，空密钥拦截，换源隔离，可改模型并保存', (t) async {
     t.view.physicalSize = const Size(320, 640);
     t.view.devicePixelRatio = 1;
@@ -120,10 +257,10 @@ void main() {
         t.widget<TextFormField>(fields.at(i)).controller!.text;
     await t.enterText(fields.at(2), 'synthetic');
     await tap(chip);
-    expect(value(2), 'synthetic');
+    expect(value(2), isEmpty);
     expect(value(0), '智谱');
     expect(value(1), 'https://open.bigmodel.cn/api/paas/v4');
-    expect(value(3), 'glm-4.6v-flash');
+    expect(value(3), isEmpty);
     expect(store.apis.saved, isNull);
     await tap(find.text('OpenAI'));
     expect(value(2), isEmpty);
@@ -136,7 +273,10 @@ void main() {
     expect(value(2), isEmpty);
     await tap(chip);
     await t.enterText(fields.at(2), 'synthetic');
-    await t.enterText(fields.at(3), 'custom-vision');
+    await tap(find.byTooltip('选择模型'));
+    await tap(find.text('手动输入'));
+    await t.enterText(find.byType(TextFormField).last, 'custom-vision');
+    await tap(find.text('确定'));
     await tap(save);
     expect(store.apis.saved, (
       null,
@@ -166,7 +306,8 @@ void main() {
         ),
       ),
     );
-    await t.tap(find.text('智谱'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(ActionChip, '智谱'));
     await t.pumpAndSettle();
     await t.ensureVisible(find.text('保存配置'));
     await t.tap(find.text('保存配置'));
@@ -175,7 +316,7 @@ void main() {
       'edited',
       '自定义名称',
       'https://open.bigmodel.cn/api/paas/v4',
-      'glm-4.6v-flash',
+      'old',
       'synthetic',
     ));
     expect(store.apis.current, '今日接口');
@@ -274,7 +415,8 @@ void main() {
       find.descendant(of: keyField, matching: find.byType(EditableText)),
     );
     expect(state().obscureText, true);
-    expect(state().controller.text, 'test-secret');
+    expect(state().controller.text, isEmpty);
+    expect(find.byTooltip('显示密钥'), findsNothing);
     await t.tap(find.text('DeepSeek'));
     await t.pump();
     expect(state().controller.text, '');

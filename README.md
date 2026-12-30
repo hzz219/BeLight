@@ -6,6 +6,16 @@
 
 适用于 Android 6.0 及以上版本。
 
+## 从旧版迁移到 2.4.0
+
+本版独立安装，旧版用户请先导出备份，在新版导入并核对后再卸载旧版。
+
+1. 在旧版「设置 → 本地备份 → 导出备份」保存 JSON。备份包含个人记录，请妥善保管。
+2. 安装新版并从安装完成页打开。两个应用都叫「轻缺口」，可在「设置 → 关于」核对版本。新版包名为 `io.github.hzz219.belight`。
+3. 在新版「设置 → 本地备份 → 导入备份」选择刚才的文件。导入会替换新版账本。核对角色、体重和饮食运动记录，再重新配置 AI 接口并按需授权。API 密钥、照片和未提交草稿不会迁移。
+
+旧版仍可能提示下载新版。请保留备份，确认迁移成功后再处理旧应用。
+
 ## 使用方式
 
 - **日常记录**：手动添加饮食和运动，从食物库搜索常吃的食物，或复用已经保存的餐食。基础记账可以离线使用。
@@ -65,7 +75,7 @@ flutter pub get
 flutter run
 ```
 
-本地开发使用 `flutter run` 或 `flutter build apk --debug`。正式包沿用最初发布机器的 Android 调试证书，以保证旧版能覆盖升级。仅在持有原密钥的环境构建正式包。默认读取本机 Android 调试密钥库，也可通过本机环境变量 `BELIGHT_RELEASE_KEYSTORE` 指定原始密钥库的绝对路径。请将密钥库保存在仓库外。正式包打包前核对证书 SHA-256，组装后再次验证 APK 签名。新生成的调试密钥无法通过校验。
+本地调试使用 `flutter run` 或 `flutter build apk --debug`，包名后缀为 `.debug`。2.4.0 起正式版使用独立包名和专用发布证书。构建进程从 `BELIGHT_RELEASE_KEYSTORE` 读取仓库外的 PKCS12 路径，从 `BELIGHT_RELEASE_PASSWORD` 读取密码，别名为 `belight`。请使用本机凭据管理工具临时注入，勿将密码写入命令行或仓库。正式构建会检查密钥库证书和最终 APK 签名。
 
 使用上述项目版本、Android SDK 36 和 JDK 17 或兼容版本。保留 integration_test 开发依赖，让 Flutter 按发布模式重新生成插件注册表。在调试依赖解析后直接使用 --no-pub 可能沿用测试插件注册表，导致找不到 IntegrationTestPlugin。
 
@@ -74,7 +84,7 @@ flutter pub get --enforce-lockfile
 flutter build apk --release
 ```
 
-可在 `android` 目录运行 `./gradlew :app:verifyPublishedApk -PbelightApk=/path/to/BeLight.apk`，单独校验待发布 APK 的签名和历史证书。发布时使用正式标签 `v主版本.次版本.修订号`，同时附上 `BeLight.apk` 与 UTF-8 编码的 `update.json`。后者包含三段式 `version`、中文 `releaseNotes` 和指向该标签下 APK 的 `downloadUrl`。
+可在 `android` 目录运行 `./gradlew :app:verifyPublishedApk -PbelightApk=/path/to/BeLight.apk`，单独校验待发布 APK 的签名和新包证书。发布时使用正式标签 `v主版本.次版本.修订号`，同时附上 `BeLight.apk` 与 UTF-8 编码的 `update.json`。后者包含三段式 `version`、中文 `releaseNotes` 和指向该标签下 APK 的 `downloadUrl`。
 
 运行静态检查和单元、组件测试：
 

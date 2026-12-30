@@ -51,6 +51,38 @@ void main() {
     expect(service.error, isNull);
   });
 
+  test('独立正式包检查同一发布源，同版静默，后续版本提示更新', () async {
+    PackageInfo.setMockInitialValues(
+      appName: '轻缺口',
+      packageName: 'io.github.hzz219.belight',
+      version: '2.4.0',
+      buildNumber: '21',
+      buildSignature: '',
+    );
+    var version = '2.4.0';
+    final service = UpdateService(
+      createClient: () => MockClient((request) async {
+        expect(request.url.toString(), kUpdateCheckUrl);
+        return http.Response(
+          jsonEncode({
+            'version': version,
+            'downloadUrl':
+                '$repositoryUrl/releases/download/v$version/BeLight.apk',
+          }),
+          200,
+        );
+      }),
+    );
+    await service.check();
+    expect(service.stepTrial, isFalse);
+    expect(service.latest!.version.toString(), version);
+    expect(service.available, isFalse);
+    version = '2.4.1';
+    await service.check();
+    expect(service.unread, isTrue);
+    expect(service.latest!.download.path, endsWith('/v2.4.1/BeLight.apk'));
+  });
+
   test('静态 JSON、GitHub 回退链接和 SemVer 优先级', () async {
     var version = 'v1.2.0-rc.1';
     final service = UpdateService(

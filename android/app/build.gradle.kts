@@ -26,8 +26,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.local.pure_deficit"
+        applicationId = "io.github.hzz219.belight"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 23
@@ -36,28 +35,25 @@ android {
         versionName = flutter.versionName
     }
 
-    val historical = signingConfigs.create("historical") {
-        initWith(signingConfigs.getByName("debug"))
-        providers.environmentVariable("BELIGHT_RELEASE_KEYSTORE").orNull
-            ?.takeIf { it.isNotBlank() }?.let { storeFile = file(it) }
+    val production = signingConfigs.create("production") {
+        storeType = "PKCS12"
+        keyAlias = "belight"
+        storeFile = providers.environmentVariable("BELIGHT_RELEASE_KEYSTORE").orNull
+            ?.takeIf { it.isNotBlank() }?.let { file(it) }
+        storePassword = providers.environmentVariable("BELIGHT_RELEASE_PASSWORD").orNull
+        keyPassword = storePassword
     }
 
     buildTypes {
-        release {
-            signingConfig = if (defaultConfig.applicationId == "com.local.pure_deficit") {
-                historical
-            } else {
-                signingConfigs.getByName("debug")
-            }
-        }
+        debug { applicationIdSuffix = ".debug" }
+        release { signingConfig = production }
     }
 }
 
-// GitHub v2.2.0 and v2.3.0 used the original build machine's Android debug
-// certificate. A fresh machine's default keystore cannot update those installs.
+// Pin the certificate used by the independent application since 2.4.0.
 fun Certificate.matchesBeLight(): Boolean =
     MessageDigest.getInstance("SHA-256").digest(encoded).joinToString("") { "%02x".format(it) } ==
-        "f2f644a65e5bc4aa7c1f68c61e1634f933df00b339fc0abda155cd2d80088995"
+        "9b19f30909ed8a191fe6fbbb502c40224d70f52f4bf5d838a98e782dcd3a8e05"
 
 fun verifyBeLightApk(apk: File) {
     val result = ApkVerifier.Builder(apk).build().verify()
@@ -74,11 +70,11 @@ tasks.register("verifyPublishedApk") {
 androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
     val id = variant.applicationId
     val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
-    val signing = android.signingConfigs.getByName("historical")
+    val signing = android.signingConfigs.getByName("production")
     val injected = providers.gradleProperty("android.injected.signing.store.file").isPresent
     val verify = tasks.register("verify${suffix}Certificate") {
         doLast {
-            if (id.get() != "com.local.pure_deficit") return@doLast
+            check(id.get() == "io.github.hzz219.belight") { "Unexpected release application ID." }
             val valid = !injected && runCatching {
                 val store = KeyStore.getInstance(signing.storeType ?: KeyStore.getDefaultType())
                 requireNotNull(signing.storeFile).inputStream().use {
@@ -88,7 +84,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
                 store.isKeyEntry(alias) && store.getCertificate(alias).matchesBeLight()
             }.getOrDefault(false)
             check(valid) {
-                "BeLight release certificate mismatch. Set BELIGHT_RELEASE_KEYSTORE to the original Android debug keystore."
+                "Missing or incorrect BeLight release signing credentials."
             }
         }
     }
@@ -96,7 +92,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
     val verifyApks = tasks.register("verify${suffix}Apks") {
         inputs.dir(outputs)
         doLast {
-            if (id.get() != "com.local.pure_deficit") return@doLast
+            check(id.get() == "io.github.hzz219.belight") { "Unexpected release application ID." }
             val apks = outputs.get().asFile.walkTopDown().filter { it.extension == "apk" }.toList()
             check(apks.isNotEmpty()) { "No release APK found." }
             apks.forEach { verifyBeLightApk(it) }

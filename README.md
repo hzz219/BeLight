@@ -101,4 +101,4 @@ flutter test
 
 ## 许可证
 
-项目代码采用 [MIT 许可证](LICENSE)。随应用分发的 Barlow Condensed 字体采用 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。
+项目代码采用 [MITNC-1.1（MIT + No Capture）许可](LICENSE)。随应用分发的 Barlow Condensed 字体采用 [SIL Open Font License 1.1](assets/fonts/OFL.txt)。

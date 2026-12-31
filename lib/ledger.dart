@@ -29,75 +29,6 @@ typedef _AdviceRequest = ({
   String slot,
 });
 
-/// Snapshot of the exact meal shown in the overlap dialog.
-class MealConflict {
-  final TableMeal table;
-  final int generation;
-  final List<RowData> rows;
-  final bool replace;
-  const MealConflict(
-    this.table,
-    this.generation,
-    this.rows, {
-    this.replace = false,
-  });
-
-  Future<void> verify(
-    Transaction tx,
-    int owner,
-    int session,
-    String day,
-    String category,
-    List<RowData> incoming,
-  ) async {
-    const stale = FormatException('餐次记录已变化，请重新确认');
-    if (owner != table.owner ||
-        generation != session ||
-        day != table.day ||
-        category != table.meal && category != '加餐') {
-      throw stale;
-    }
-    final current = await tx.query(
-      'table_meals',
-      columns: ['covered'],
-      where: _tokenWhere,
-      whereArgs: _key(table),
-    );
-    if (current.firstOrNull?['covered'] != 0) throw stale;
-    const where = 'profile_id=? AND logical_date=? AND category=?';
-    final args = [owner, day, table.meal];
-    final saved = await tx.query('meal_logs', where: where, whereArgs: args);
-    if (saved.length != rows.length ||
-        saved.any(
-          (r) => !rows.any(
-            (old) => [
-              'id',
-              'created',
-              'name',
-              'kcal',
-              'note',
-            ].every((key) => old[key] == r[key]),
-          ),
-        )) {
-      throw stale;
-    }
-    if (!replace) return;
-    if (category != table.meal ||
-        saved.isEmpty ||
-        !hasMainMeal(category, incoming)) {
-      throw stale;
-    }
-    for (final r in saved) {
-      await tx.delete(
-        'prefs',
-        where: 'key=?',
-        whereArgs: ['meal_image:$owner:${r['id']}:${r['created']}'],
-      );
-    }
-    await tx.delete('meal_logs', where: where, whereArgs: args);
-  }
-}
-
 class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
   @override
   final LocalDb store;
@@ -242,10 +173,7 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
     }
   }
 
-  Future<void> confirmDraft(
-    PendingAiDraft draft, {
-    MealConflict? conflict,
-  }) async {
+  Future<void> confirmDraft(PendingAiDraft draft) async {
     if (profile?.id != draft.owner || draft.session != session) {
       throw const FormatException('角色已切换');
     }
@@ -255,7 +183,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
       draft.result.comment,
       draft.result.warning,
       draftId: draft.id,
-      conflict: conflict,
       draft: draft,
     );
     await discardDraft(draft);
@@ -747,28 +674,16 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
     List<RowData> items,
     String category,
     String comment,
-    bool warning, {
-    MealConflict? conflict,
-  }) async {
-    await _commit(items, category, comment, warning, conflict: conflict);
+    bool warning,
+  ) async {
+    await _commit(items, category, comment, warning);
   }
 
-  Future<void> quickAdd(
-    Map<int, double> quantities,
-    String meal, {
-    MealConflict? conflict,
-  }) async {
+  Future<void> quickAdd(Map<int, double> quantities, String meal) async {
     if (!meals.contains(meal) || quantities.isEmpty) {
       throw const FormatException('请选择食物和餐次');
     }
-    await _commit(
-      [],
-      meal,
-      '',
-      false,
-      conflict: conflict,
-      picks: Map.of(quantities),
-    );
+    await _commit([], meal, '', false, picks: Map.of(quantities));
   }
 
   Future<List<MealLog>> getRecentReusableMeals({
@@ -797,7 +712,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
     required String targetMealType,
     List<MealItem>? editedItems,
     int? editedTotalKcal,
-    MealConflict? conflict,
   }) async {
     if (source.profileId != profile?.id ||
         !meals.contains(targetMealType) ||
@@ -822,7 +736,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
       targetMealType,
       source.comment,
       source.warning,
-      conflict: conflict,
       imagePath: path != null && File(path).existsSync() ? path : null,
     );
     try {
@@ -837,7 +750,6 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
     String category,
     String comment,
     bool warning, {
-    MealConflict? conflict,
     Map<int, double>? picks,
     String? imagePath,
     String? draftId,
@@ -867,12 +779,10 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
       final logs = picks == null
           ? items
           : await FoodLibrary.use(tx, picks, now, owner: id);
-      await conflict?.verify(tx, id, generation, day, category, logs);
       // Verify the AI estimate against the persisted pre-commit snapshot, including
       // restored drafts, changes made while estimating, and the 04:00 boundary.
       RowData? reusableDay;
-      if (conflict?.replace != true &&
-          draft != null &&
+      if (draft != null &&
           draft.canReuseAdvice &&
           draft.adviceContext != null) {
         final row = (await tx.query(
@@ -939,7 +849,12 @@ class Ledger extends ChangeNotifier with WidgetsBindingObserver, _TableLedger {
       return logs.isEmpty ? null : reusableDay != null;
     });
     if (reusedAdvice != null) {
-      await _reloadAfterWrite(id, day, reusedAdvice: reusedAdvice);
+      if (draft != null && draft.imagePaths.isNotEmpty) {
+        // A photo estimate is one explicit request, even after manual edits.
+        await reload();
+      } else {
+        await _reloadAfterWrite(id, day, reusedAdvice: reusedAdvice);
+      }
     }
   }
 

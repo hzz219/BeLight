@@ -10,7 +10,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val tableCamera by lazy { TableCameraBridge(this) }
     private val stepCapture by lazy { StepCaptureBridge(this) }
     private val continuous by lazy { ContinuousBridge(this) }
     private val steps by lazy { StepReader(this) }
@@ -53,7 +52,6 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "pure_deficit/step_capture").setMethodCallHandler(stepCapture)
         MethodChannel(messenger, "pure_deficit/continuous").setMethodCallHandler(continuous)
         MethodChannel(messenger, "pure_deficit/steps").setMethodCallHandler(steps)
-        MethodChannel(messenger, "pure_deficit/table_camera").setMethodCallHandler(tableCamera)
         val drafts = getSharedPreferences("ai_drafts", MODE_PRIVATE)
         MethodChannel(messenger, "pure_deficit/ai_drafts",
             io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
@@ -104,7 +102,6 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == StepCaptureBridge.REQUEST) return stepCapture.complete(resultCode, data)
-        if (requestCode == TableCameraBridge.REQUEST) return tableCamera.complete(resultCode, data)
         if (requestCode == 703) steps.healthResult(resultCode, data)
         if (requestCode != 701 && requestCode != 702) return
         val reply = pending ?: return

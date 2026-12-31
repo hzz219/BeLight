@@ -5,7 +5,6 @@ import 'package:pure_deficit/dashboard.dart';
 import 'package:pure_deficit/database.dart';
 import 'package:pure_deficit/domain.dart';
 import 'package:pure_deficit/ledger.dart';
-import 'package:pure_deficit/table_panel.dart';
 import 'package:pure_deficit/theme.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -186,23 +185,10 @@ void main() {
       );
       expect(find.text('缺口稳健'), findsNothing);
       expect(find.text('今日活动'), findsOneWidget);
-      Future<void> result() async {
-        showTableResult(
-          t.element(find.byType(Dashboard)),
-          '晚餐',
-          capture: (ctx, {meal}) async {},
-          retry: (ctx, table) async {},
-        ).then((category) {
-          if (category != null) routes.add(category);
-        });
-        await t.pumpAndSettle();
-      }
-
       expect(find.text('拍整桌'), findsNothing);
       expect(t.takeException(), isNull);
       l.show(kcal: 543);
       await t.pumpAndSettle();
-      expect(find.byType(TablePanel), findsNothing);
       expect(find.textContaining('米饭配鱼和青菜'), findsNothing);
       final info = find.byTooltip('预算与暂估明细');
       if (info.hitTestable().evaluate().isEmpty) {
@@ -213,36 +199,6 @@ void main() {
       await t.pumpAndSettle();
       expect(find.textContaining('米饭配鱼和青菜'), findsOneWidget);
       await _tap(t, '关闭');
-      await result();
-      expect(find.text('约 441–668\u00a0kcal'), findsOneWidget);
-      expect(find.text('暂估 543\u00a0kcal'), findsOneWidget);
-      expect(find.textContaining('已含平常主食'), findsOneWidget);
-      expect(find.text('剩余可吃约'), findsOneWidget);
-      expect(find.text('${l.remainingKcal - 543}'), findsOneWidget);
-      await _tap(t, '调整整餐');
-      await _tap(t, '比平时多');
-      expect(find.text('${l.remainingKcal - 679}'), findsOneWidget);
-      await _tap(t, '调整整餐');
-      await _tap(t, '另记加饭或饮料');
-      await result();
-      await _tap(t, '调整整餐');
-      await _tap(t, '记录个人餐');
-      await result();
-      expect(routes, ['加餐', '晚餐']);
-      await _tap(t, '调整整餐');
-      await _tap(t, '只留记录');
-      expect(find.text('只留记录，未计热量。'), findsOneWidget);
-      expect(find.text('${l.remainingKcal}'), findsOneWidget);
-      await _tap(t, '这顿怎么记');
-      await _tap(t, '恢复自动暂估');
-      expect(l.data?.kcal, 543);
-      await _tap(t, '调整整餐');
-      await _tap(t, '撤销这桌');
-      await _tap(t, '保留这桌');
-      expect(l.data?.kcal, 543);
-      await _tap(t, '调整整餐');
-      await _tap(t, '撤销这桌');
-      await _tap(t, '确认撤销');
       expect(find.text('拍整桌'), findsNothing);
       expect(find.text('体重趋势'), findsNothing);
       expect(find.textContaining('记体重'), findsNothing);
@@ -256,77 +212,19 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('历史日历'));
       await t.pumpAndSettle();
-      expect(routes, ['加餐', '晚餐', '体重', '历史']);
+      expect(routes, ['体重', '历史']);
       for (final button in [find.text('拍照').first, find.text('文字').last]) {
         await t.ensureVisible(button);
         await t.pumpAndSettle();
         await t.tap(button);
         await t.pumpAndSettle();
       }
-      expect(routes.sublist(4), ['true/true', 'false/false']);
+      expect(routes.sublist(2), ['true/true', 'false/false']);
       l.show(covered: true);
       await t.pumpAndSettle();
-      await result();
-      expect(find.textContaining('不重复扣减'), findsOneWidget);
-      await _tap(t, '管理记录');
-      expect(find.text('比平时少'), findsNothing);
-      await _tap(t, '返回');
       l.nextDay();
       await t.pumpAndSettle();
       expect(find.text('拍整桌'), findsNothing);
     });
   }
-  testWidgets('一拍保留、失败原图重试、选历史与通用参考、换照片', (t) async {
-    final l = _Home();
-    final calls = <String>[];
-    await _mount(
-      t,
-      l,
-      Scaffold(
-        body: SingleChildScrollView(
-          child: TablePanel(
-            captureOptions: (ctx, {String? meal}) async {
-              calls.add('相册$meal');
-            },
-            capture: (ctx, {String? meal}) async {
-              calls.add('拍$meal');
-              l.show(status: 'pending');
-            },
-            retry: (ctx, table) async {
-              calls.add('重试${table.token}');
-              l.show();
-            },
-            openEntry: (_) => fail('合餐不应打开个人表单'),
-          ),
-        ),
-      ),
-      scale: 1.65,
-    );
-    await t.tap(find.byTooltip('相册与仅本机选项'));
-    await t.pumpAndSettle();
-    expect(calls.removeLast(), '相册晚餐');
-    await _tap(t, '拍整桌');
-    expect(find.textContaining('可以先开饭'), findsOneWidget);
-    l.show(status: 'failed');
-    await t.pumpAndSettle();
-    expect(find.textContaining('个人份量未知'), findsOneWidget);
-    await _tap(t, '原图重试');
-    await t.tap(find.byTooltip('相册与仅本机选项'));
-    await t.pumpAndSettle();
-    expect(calls.removeLast(), '相册晚餐');
-    await _tap(t, '选日常餐');
-    await _tap(t, '面包鸡蛋');
-    expect(l.basis?.generic, true);
-    await _tap(t, '调整整餐');
-    await _tap(t, '选择或更换日常餐');
-    await _tap(t, '米饭配鱼和青菜');
-    expect(l.basis?.kcal, 523);
-    await _tap(t, '调整整餐');
-    await _tap(t, '选择或更换日常餐');
-    await _tap(t, '恢复自动参考');
-    expect(l.basis, isNull);
-    await _tap(t, '这顿怎么记');
-    await _tap(t, '换照片');
-    expect(calls, ['拍晚餐', '重试t', '拍晚餐']);
-  });
 }

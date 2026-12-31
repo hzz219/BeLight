@@ -104,10 +104,9 @@ void main() {
     final before = ledger.remainingKcal;
     expect(find.text('拍整桌'), findsNothing);
     await tap('拍照');
-    await tap('午餐');
-    await tap('拍整桌');
-    expect(find.textContaining('从相册选一张'), findsOneWidget);
-    expect(find.textContaining('不拍照'), findsNothing);
+    expect(find.text('拍摄照片'), findsOneWidget);
+    expect(find.text('从相册选择'), findsOneWidget);
+    expect(find.text('拍整桌'), findsNothing);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(ledger.tableMeals, isEmpty);
@@ -126,11 +125,6 @@ void main() {
     expect(ledger.forMeal('午餐'), hasLength(1));
     await ledger.remove(ledger.forMeal('午餐').single);
     expect(ledger.tableFor('午餐')?.hasPhoto, false);
-    Future<void> view() async {
-      await tap('拍照');
-      await tap('查看晚餐整桌记录');
-    }
-
     final table = await ledger.saveTable(
       owner: 1,
       day: ledger.date,
@@ -140,31 +134,18 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.textContaining('可以先开饭'), findsNothing);
-    await view();
-    expect(find.text('记录我的份量'), findsOneWidget);
-    expect(find.textContaining('可以先开饭'), findsOneWidget);
     await ledger.finishTable(
       table!,
       const TableReading(advice: '鱼和青菜先尝。', dishes: ['蒸鱼', '青菜']),
     );
     await t.pumpAndSettle();
-    expect(find.textContaining('份量未知'), findsOneWidget);
     final reference = (await ledger.tableBases(
       '晚餐',
     )).firstWhere((row) => row.generic);
-    await tap('选日常餐');
-    expect(
-      t.getTopLeft(find.text('家常饭菜 · 较少')).dy,
-      lessThan(t.getTopLeft(find.text('面包配蛋奶')).dy),
-    );
-    await tap(reference.label);
+    await ledger.setTableBasis('晚餐', reference);
+    await t.pumpAndSettle();
     expect(ledger.eaten, 0);
     expect(find.text('${before - reference.kcal}'), findsOneWidget);
-    await tap('调整整餐');
-    await tap('比平时少');
-    expect(ledger.estimatedKcal, inExclusiveRange(0, reference.kcal));
-    expect(find.text('${before - ledger.estimatedKcal}'), findsOneWidget);
-    await tap('调整整餐');
     await store.setPref('active', '2');
     await ledger.reload();
     await t.pumpAndSettle();
@@ -175,8 +156,6 @@ void main() {
     await ledger.reload();
     await t.pumpAndSettle();
     expect(find.text('鱼和青菜先尝。'), findsNothing);
-    await view();
-    expect(find.text('鱼和青菜先尝。'), findsOneWidget);
     await ledger.add(
       [
         {'name': '个人正餐', 'kcal': 471},
@@ -188,7 +167,7 @@ void main() {
     await t.pumpAndSettle();
     expect(ledger.estimatedKcal, 0);
     expect(find.text('${before - 471}'), findsOneWidget);
-    expect(find.textContaining('不重复扣减'), findsOneWidget);
+    expect(ledger.tableFor('晚餐')!.covered, isTrue);
     now = DateTime(2026, 12, 30, 4);
     await ledger.reload();
     await t.pumpAndSettle();

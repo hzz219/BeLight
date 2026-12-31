@@ -113,9 +113,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.guava:guava:31.1-android")
-    implementation("androidx.camera:camera-camera2:1.4.2")
-    implementation("androidx.camera:camera-lifecycle:1.4.2")
-    implementation("androidx.camera:camera-view:1.4.2")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

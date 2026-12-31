@@ -14,6 +14,8 @@ import 'package:pure_deficit/services/update_service.dart';
 class EmptyStore extends Fake implements LocalDb {
   @override
   Future<String?> pref(String key) async => null;
+  @override
+  Future<Map<String, String>> photoReceipts() async => {};
 }
 
 void main() {

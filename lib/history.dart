@@ -5,7 +5,8 @@ import 'package:provider/provider.dart';
 import 'domain.dart';
 import 'ledger.dart';
 import 'history_review.dart';
-import 'meal_history.dart';
+import 'entry_sheet.dart' show openComposer, notice;
+import 'table_panel.dart' show scopedSheet;
 
 class HistoryPage extends StatefulWidget {
   final bool showWeights;
@@ -387,21 +388,6 @@ class _DayCard extends StatelessWidget {
                           for (final category in categories)
                             if (groups.containsKey(category)) ...[
                               _LogGroup(category, groups[category]!),
-                              if (mainMealSlots.contains(category) &&
-                                  !current &&
-                                  calendarDays(
-                                        row['date'] as String,
-                                        ledger.date,
-                                      ) <=
-                                      60)
-                                for (final candidate in trustedHistory(
-                                  groups[category]!,
-                                  owner: ledger.profile!.id,
-                                  before: ledger.date,
-                                  meal: category,
-                                  manual: true,
-                                ))
-                                  _PickBasis(candidate),
                             ],
                         ],
                       ),
@@ -530,6 +516,61 @@ class _TableActions extends StatefulWidget {
 class _TableActionsState extends State<_TableActions> {
   bool busy = false;
 
+  Future<void> viewPhoto() async {
+    if (busy) return;
+    final ledger = context.read<Ledger>(), t = widget.table;
+    final day = ledger.date, session = ledger.session;
+    bool current() =>
+        mounted &&
+        widget.table.token == t.token &&
+        ledger.profile?.id == t.owner &&
+        ledger.session == session &&
+        ledger.date == day;
+    setState(() => busy = true);
+    try {
+      final bytes = await ledger.tablePhoto(t);
+      if (!mounted || !current()) return;
+      if (bytes == null) return notice(context, '照片已过期或已删除');
+      final reuse = await scopedSheet<bool>(
+        context,
+        Builder(
+          builder: (sheet) => Column(
+            children: [
+              Text('${t.day} · ${t.meal} · 仅本机查看'),
+              SizedBox(
+                height: MediaQuery.sizeOf(sheet).height * .5,
+                child: InteractiveViewer(
+                  child: Image.memory(
+                    bytes,
+                    errorBuilder: (_, __, ___) => const Text('无法显示照片'),
+                  ),
+                ),
+              ),
+              const Text('复用会复制到个人记录页，点击 AI 分析才会发送。原记录不变。'),
+              FilledButton(
+                onPressed: () => Navigator.pop(sheet, true),
+                child: Text('用这张图记录 · $day ${t.meal}'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(sheet),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (reuse != true || !current()) return;
+      final photo = await ledger.tablePhoto(t);
+      if (mounted && photo != null && current()) {
+        await openComposer(context, category: t.meal, historyPhoto: photo);
+      }
+    } catch (_) {
+      if (mounted) notice(context, '照片暂时不可用');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> change(TableAmount? amount) async {
     if (busy) return;
     final ledger = context.read<Ledger>(), t = widget.table, day = ledger.date;
@@ -604,6 +645,11 @@ class _TableActionsState extends State<_TableActions> {
                 : '暂估 ${t.low}–${t.high} kcal'}',
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
+          if (t.hasPhoto)
+            TextButton(
+              onPressed: busy ? null : viewPhoto,
+              child: const Text('查看照片'),
+            ),
           if (t.dishes.isNotEmpty) Text(t.dishes.join('、')),
           if (t.kcal != null) ...[
             if (t.source.isNotEmpty) Text('参考依据 · ${t.source}'),
@@ -650,73 +696,4 @@ class _TableActionsState extends State<_TableActions> {
       ),
     );
   }
-}
-
-class _PickBasis extends StatelessWidget {
-  final MealLog meal;
-  const _PickBasis(this.meal);
-
-  Future<void> choose(BuildContext context) async {
-    final ledger = context.read<Ledger>(), day = ledger.date;
-    final includesStaple = meal.items.any(
-      (item) => hasStapleEvidence(item['name'] as String),
-    );
-    final coverage = includesStaple
-        ? '只按清单中的整餐份量参考，不另加主食。'
-        : '清单里没有明确的主食记录。若这就是整餐，可按这份清单参考，不会额外算入主食。';
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (d) => AlertDialog(
-        scrollable: true,
-        title: Text('用这顿作为常吃的${meal.mealType}？'),
-        content: Text(
-          '${meal.lastLogicalDate} · ${meal.summary}\n共 ${meal.totalKcal} kcal\n\n$coverage\n确认记全后，今天和以后同餐次的暂估会参考这顿。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(d, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(d, true),
-            child: const Text('已记全，设为参考'),
-          ),
-        ],
-      ),
-    );
-    if (accepted != true ||
-        !context.mounted ||
-        ledger.profile?.id != meal.profileId ||
-        ledger.date != day) {
-      return;
-    }
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ledger.setTableBasis(
-        meal.mealType,
-        TableBasis(
-          id: 'day:${meal.lastLogicalDate}',
-          label: '${meal.lastLogicalDate} · ${meal.summary}',
-          kcal: meal.totalKcal,
-          includesStaple: includesStaple,
-        ),
-      );
-      if (context.mounted && ledger.profile?.id == meal.profileId) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('已设为常吃的${meal.mealType}')),
-        );
-      }
-    } catch (_) {
-      if (context.mounted) {
-        messenger.showSnackBar(const SnackBar(content: Text('参考餐未更新，请重新选择')));
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => TextButton.icon(
-    icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-    label: Text('设为常吃的${meal.mealType}'),
-    onPressed: () => choose(context),
-  );
 }

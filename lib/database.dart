@@ -370,16 +370,15 @@ class LocalDb {
             whereArgs: [key],
           )).firstOrNull?['value']
           as String?;
-  // Once the picker returns, attach its cache path only if this intent has
-  // not been withdrawn by restore, a more recent capture or undo.
-  Future<bool> attachPickerCopy(String expected, String updated) async =>
-      await db.update(
-        'prefs',
-        {'value': updated},
-        where: "key='table_capture' AND value=?",
-        whereArgs: [expected],
-      ) ==
-      1;
+  Future<Map<String, String>> photoReceipts() async {
+    final rows = await db.query(
+      'prefs',
+      where: "key IN ('table_capture','pending_photo')",
+    );
+    return {
+      for (final row in rows) row['key'] as String: row['value'] as String,
+    };
+  }
 
   Future<void> setPref(String key, String value) => db.insert('prefs', {
     'key': key,

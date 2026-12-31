@@ -5,88 +5,9 @@ import 'package:provider/provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'domain.dart';
 import 'ledger.dart';
-import 'meal_history.dart';
 import 'food_library.dart';
 import 'reusable_meals.dart';
 import 'services/food_search_service.dart';
-
-/// Every entry path uses the same choice when a table estimate could overlap.
-/// The ledger repeats the completeness check inside the transaction.
-Future<({String category, MealConflict? conflict})?> resolveTableConflict(
-  BuildContext context,
-  String meal,
-  List<RowData> items,
-) async {
-  final l = context.read<Ledger>();
-  final table = l.estimatedTableFor(meal);
-  final rows = l.forMeal(meal);
-  final overlap = rows.isNotEmpty && hasMainMeal(meal, items);
-  if (table == null) {
-    return (category: meal, conflict: null);
-  }
-  final generation = l.session;
-  final complete = hasMainMeal(meal, [...rows, ...items]);
-  final kcal = sumCalories(items);
-  final combined = sumCalories(rows) + kcal;
-  final choice = await showDialog<String>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      scrollable: true,
-      title: Text('$meal已有合餐记录'),
-      content: Text(
-        overlap
-            ? '已记 ${rows.map((r) => "${r['name']} ${r['kcal']} 千卡").join("、")}\n'
-                  '整餐已包含 → 替换旧明细，共 $kcal 千卡\n'
-                  '只补新菜 → 保留旧明细，共 $combined 千卡\n'
-                  '部分重复时，取消后再改清单。'
-            : complete
-            ? '记下这顿后，不再扣合餐暂估。额外吃的请另记加餐。'
-            : '计入这顿后，暂估只补差额，不会扣两次。多加的饭或饮料请另记加餐。',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialog),
-          child: const Text('取消'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(dialog, '加餐'),
-          child: const Text('另记加餐'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(dialog, meal),
-          child: Text(
-            overlap
-                ? '只补新菜'
-                : complete
-                ? '整餐替换暂估'
-                : '计入这顿',
-          ),
-        ),
-        if (overlap)
-          TextButton(
-            onPressed: () => Navigator.pop(dialog, 'replace'),
-            child: const Text('整餐含已记，替换明细'),
-          ),
-      ],
-    ),
-  );
-  if (l.session != generation ||
-      l.profile?.id != table.owner ||
-      l.date != table.day ||
-      l.estimatedTableFor(meal)?.token != table.token) {
-    return null;
-  }
-  if (choice == null) return null;
-  return (
-    category: choice == 'replace' ? meal : choice,
-    conflict: MealConflict(
-      table,
-      generation,
-      rows,
-      replace: choice == 'replace',
-    ),
-  );
-}
 
 class QuickFoodSheet extends StatefulWidget {
   final String? initialMeal;
@@ -262,20 +183,7 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
       error = '';
     });
     try {
-      final target = await resolveTableConflict(context, meal, [
-        for (final f in foods)
-          if (picks.containsKey(f.id))
-            {'name': f.name, 'kcal': f.calories(picks[f.id]!)},
-      ]);
-      if (target == null || !mounted || !valid) {
-        if (mounted) setState(() => busy = false);
-        return;
-      }
-      await context.read<Ledger>().quickAdd(
-        picks,
-        target.category,
-        conflict: target.conflict,
-      );
+      await context.read<Ledger>().quickAdd(picks, meal);
       HapticFeedback.lightImpact();
       if (mounted) Navigator.pop(context);
     } catch (_) {
@@ -302,15 +210,9 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
           return;
         }
       } else {
-        final target = await resolveTableConflict(context, meal, source.items);
-        if (target == null || !mounted || !valid) {
-          if (mounted) setState(() => busy = false);
-          return;
-        }
         await context.read<Ledger>().reuseMealLog(
           source: source,
-          targetMealType: target.category,
-          conflict: target.conflict,
+          targetMealType: meal,
         );
       }
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -330,10 +232,9 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     final scope = context.select(
-      (Ledger l) =>
-          (l.profile?.id, l.date, l.estimatedTableFor(meal) != null, l.session),
+      (Ledger l) => (l.profile?.id, l.date, l.session),
     );
-    if (scope.$1 != owner || scope.$2 != openedOn || scope.$4 != generation) {
+    if (scope.$1 != owner || scope.$2 != openedOn || scope.$3 != generation) {
       return SafeArea(
         child: TextButton(
           onPressed: () => Navigator.pop(context),
@@ -423,14 +324,6 @@ class _QuickFoodSheetState extends State<QuickFoodSheet> {
                       ],
                     ),
                   ),
-                  if (scope.$3 && activeTab != 2)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Text(
-                        '整餐替换暂估，单项只抵差额。额外吃的可另记加餐。',
-                        style: TextStyle(fontSize: 12, color: c.primary),
-                      ),
-                    ),
                   if (error.isNotEmpty && activeTab != 2)
                     Text(error, style: TextStyle(color: c.error)),
                   Expanded(

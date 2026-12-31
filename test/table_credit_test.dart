@@ -71,6 +71,9 @@ void main() {
   });
 
   Future<void> seed(WidgetTester t, {bool staple = true}) async {
+    // Keep the draft queue on the widget test clock.
+    l.dispose();
+    l = Ledger(store, now: () => now, requestAdvice: (_, _) async => '离线测试建议');
     for (final day in [26, 27, 28]) {
       now = DateTime(2026, 12, day, 18);
       await l.reload();
@@ -150,31 +153,16 @@ void main() {
   }
 
   Future<void> press(WidgetTester t, String label) => tap(t, find.text(label));
-  Future<void> view(WidgetTester t) async {
-    if (find.text('完成').evaluate().isNotEmpty) return;
-    await press(t, '拍照');
-    await press(t, '查看晚餐整桌记录');
-  }
-
   Future<void> record(
     WidgetTester t,
     String name,
     int kcal, {
     String? action,
-    String? decision,
   }) async {
-    if (action == null) {
-      await tap(
-        t,
-        find.byWidgetPredicate(
-          (w) => w is Text && w.semanticsLabel == '个人记录，文字',
-        ),
-      );
-    } else {
-      await view(t);
-      await press(t, '调整整餐');
-      await press(t, action);
-    }
+    await tap(
+      t,
+      find.byWidgetPredicate((w) => w is Text && w.semanticsLabel == '个人记录，文字'),
+    );
     await press(t, 'AI 识别');
     await press(t, '手动添加明细');
     final fields = find.descendant(
@@ -184,14 +172,12 @@ void main() {
     await t.enterText(fields.at(0), name);
     await t.enterText(fields.at(1), '$kcal');
     await press(t, '保存');
-    if (action == null) {
-      await tap(t, find.widgetWithText(ChoiceChip, dinner));
-    }
-    final conflict = l.tableFor(dinner)?.kcal != null && action != '另记加饭或饮料';
+    await tap(
+      t,
+      find.widgetWithText(ChoiceChip, action == '另记加饭或饮料' ? '加餐' : dinner),
+    );
     await press(t, '确认入账');
-    if (conflict) {
-      await press(t, decision ?? (action == '记录个人餐' ? '整餐替换暂估' : '计入这顿'));
-    }
+    expect(find.textContaining('已有合餐记录'), findsNothing);
   }
 
   String visible(WidgetTester t) => t
@@ -221,9 +207,15 @@ void main() {
   }
 
   Future<void> change(WidgetTester t, String name) async {
-    await view(t);
-    await press(t, '调整整餐');
-    await press(t, name);
+    await l.adjustTable(
+      l.tableFor(dinner)!,
+      name == '比平时少'
+          ? TableAmount.less
+          : name == '比平时多'
+          ? TableAmount.more
+          : TableAmount.recordOnly,
+    );
+    await t.pumpAndSettle();
   }
 
   testWidgets('抵扣后调少、调多、只留、恢复、撤销，保留正式米饭', (t) async {
@@ -231,23 +223,19 @@ void main() {
     for (final (name, used) in [('比平时少', 360), ('比平时多', 600), ('只留记录', 116)]) {
       await change(t, name);
       await check(t, 116, used);
-      if (used > 116) expect(visible(t), contains('${used - 116}千卡'));
     }
-    await press(t, '这顿怎么记');
-    await press(t, '恢复自动暂估');
+    await l.adjustTable(l.tableFor(dinner)!, TableAmount.usual);
     await check(t, 116, 480);
-    await change(t, '撤销这桌');
-    await press(t, '确认撤销');
+    await l.undoTable(l.tableFor(dinner)!);
     await check(t, 116, 116);
     expect(l.tableMeals, isEmpty);
   });
   testWidgets('编辑部分、超额归零、删除部分、重拍', (t) async {
     await partial(t);
-    await view(t);
     for (final amount in [200, 520, 58]) {
       await l.edit(l.forMeal(dinner).single, {'name': '米饭', 'kcal': amount});
       await check(t, amount, amount > 480 ? amount : 480);
-      expect(visible(t), contains('${amount > 480 ? 0 : 480 - amount}千卡'));
+      expect(l.estimatedKcal, amount > 480 ? 0 : 480 - amount);
     }
     await shoot();
     await check(t, 58, 480);
@@ -285,33 +273,29 @@ void main() {
     await shoot();
     await mount(t);
     expect(l.previewRemaining, before);
-    await view(t);
-    await press(t, '选日常餐');
-    await tap(t, find.textContaining('2026-12-28'));
+    await l.setTableBasis(
+      dinner,
+      (await l.tableBases(
+        dinner,
+      )).firstWhere((b) => b.id.contains('2026-12-28')),
+    );
     await check(t, 0, 480);
-    expect(visible(t), contains('未注明主食'));
-    await press(t, '完成');
     await mount(t, history: true);
     await press(t, today);
     expect(visible(t), contains('未注明主食'));
   });
-  for (final choice in ['计入这顿', '另记加餐']) {
-    testWidgets('快捷点选米饭，取消后重提 $choice', (t) async {
-      await seed(t);
-      await shoot();
-      await mount(t);
-      await change(t, '记录个人餐');
-      for (var i = 0; i < 2; i++) {
-        await tap(t, find.byTooltip('增加米饭'));
-      }
-      await press(t, '直接入账');
-      await press(t, '取消');
-      expect(l.eaten, 0);
-      await press(t, '直接入账');
-      await press(t, choice);
-      await check(t, 116, choice == '计入这顿' ? 480 : 596);
-    });
-  }
+  testWidgets('快捷点选不弹旧冲突菜单', (t) async {
+    await seed(t);
+    await shoot();
+    await mount(t);
+    await press(t, '+ 记录晚餐');
+    for (var i = 0; i < 2; i++) {
+      await tap(t, find.byTooltip('增加米饭'));
+    }
+    await press(t, '直接入账');
+    await check(t, 116, 480);
+  });
+
   Future<void> draft(WidgetTester t, List<RowData> items) async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -319,149 +303,47 @@ void main() {
     addTearDown(
       () => messenger.setMockMethodCallHandler(DraftStorage.channel, null),
     );
-    await t.runAsync(
-      () => l.keepDraft(
-        PendingAiDraft(
-          owner: 1,
-          session: l.session,
-          createdAt: now,
-          mode: 'log',
-          noteText: '',
-          selectedMealType: dinner,
-          result: Estimate(items, dinner, '', false, '', '', ''),
-          items: [
-            for (final i in items) {...i, 'ai': true},
-          ],
-        ),
+    await l.keepDraft(
+      PendingAiDraft(
+        owner: 1,
+        session: l.session,
+        createdAt: now,
+        mode: 'log',
+        noteText: '',
+        selectedMealType: dinner,
+        result: Estimate(items, dinner, '', false, '', '', ''),
+        items: [
+          for (final i in items) {...i, 'ai': true},
+        ],
       ),
     );
     await t.pumpAndSettle();
     expect(l.pendingDraft, isNotNull);
     await press(t, '继续');
-    await press(t, '确认入账');
+    final submit = find.text('确认入账');
+    await t.ensureVisible(submit);
+    await t.pumpAndSettle();
+    await t.tap(submit);
+    await t.tap(submit);
+    await t.pumpAndSettle();
+    expect(find.byType(Dashboard), findsOneWidget);
+    expect(find.byType(EntrySheet), findsNothing, reason: visible(t));
   }
 
-  for (final choice in ['计入这顿', '另记加餐', '整餐替换暂估']) {
-    testWidgets('个人 AI 草稿确认分流 $choice', (t) async {
+  for (final items in [side, full]) {
+    testWidgets('个人 AI 草稿直接确认 ${items.length} 项', (t) async {
       await seed(t);
       await shoot();
       await mount(t);
-      await draft(t, choice == '整餐替换暂估' ? full : side);
-      await press(t, choice);
-      await check(
-        t,
-        choice == '整餐替换暂估' ? 480 : 116,
-        choice == '另记加餐' ? 596 : 480,
-      );
+      await draft(t, items);
+      await check(t, sumCalories(items), 480);
       expect(l.pendingDraft, isNull);
     });
   }
   testWidgets('只补剩余两道菜，保留已记的米饭并结束暂估', (t) async {
     await partial(t);
     await draft(t, full.skip(1).toList());
-    await press(t, '只补新菜');
     await check(t, 480, 480);
     expect(l.forMeal(dinner).where((r) => r['name'] == '米饭'), hasLength(1));
   });
-  testWidgets('同名同值第二碗明确走另记加餐，不应吞掉真实加饭', (t) async {
-    await partial(t);
-    await draft(t, side);
-    await press(t, '另记加餐');
-    await check(t, 232, 596);
-    expect(l.forMeal(dinner), hasLength(1));
-    expect(l.forMeal('加餐'), hasLength(1));
-  });
-  testWidgets('部分米饭已记，随后 AI 整餐清单含完全相同一份米饭，整餐替换后只应计一次', (t) async {
-    await partial(t);
-    await draft(t, full);
-    await press(t, '整餐含已记，替换明细');
-    expect(l.forMeal(dinner).where((r) => r['name'] == '米饭'), hasLength(1));
-    await check(t, 480, 480);
-  });
-
-  testWidgets('手填整餐明确替换后删除不复活', (t) async {
-    await partial(t);
-    await record(t, '米饭配鱼完整套餐', 480, decision: '整餐含已记，替换明细');
-    await check(t, 480, 480);
-    await l.remove(l.forMeal(dinner).single);
-    await check(t, 0, 0);
-  });
-  testWidgets('历史复用替换核验账本日、会话和已展示明细', (t) async {
-    await partial(t);
-    final source = MealLog(
-      profileId: 1,
-      mealType: dinner,
-      lastLogicalDate: '2026-12-28',
-      comment: '',
-      warning: false,
-      items: full,
-    );
-    MealConflict snapshot({int? session}) => MealConflict(
-      l.tableFor(dinner)!,
-      session ?? l.session,
-      l.forMeal(dinner),
-      replace: true,
-    );
-    Future<void> reuse(MealConflict conflict) => l.reuseMealLog(
-      source: source,
-      targetMealType: dinner,
-      conflict: conflict,
-    );
-    await t.runAsync(() async {
-      final stale = snapshot();
-      await expectLater(
-        reuse(snapshot(session: l.session + 1)),
-        throwsFormatException,
-      );
-      final first = now;
-      now = DateTime(2026, 12, 30, 4);
-      await expectLater(reuse(stale), throwsFormatException);
-      now = first;
-      await l.edit(l.forMeal(dinner).single, {'name': '米饭', 'kcal': 100});
-      await expectLater(reuse(stale), throwsFormatException);
-      expect(l.eaten, 100);
-      await reuse(snapshot());
-    });
-    await check(t, 480, 480);
-  });
-  for (final event in ['取消', '换日', '换人']) {
-    testWidgets('整餐替换对话框打开后$event，米饭与 AI 草稿保持原样', (t) async {
-      await partial(t);
-      final old = l.forMeal(dinner).single;
-      await draft(t, full);
-      final draftId = l.pendingDraft!.id;
-      expect(visible(t), contains('共480千卡'));
-      expect(visible(t), contains('共596千卡'));
-      if (event == '换人') {
-        final p = Map<String, Object?>.from(l.profile!.row)
-          ..['id'] = 2
-          ..['name'] = '乙';
-        await store.db.insert('profiles', p);
-        await store.setPref('active', '2');
-        await l.reload();
-      } else if (event == '换日') {
-        now = DateTime(2026, 12, 30, 4);
-        await l.reload();
-      }
-      await t.pumpAndSettle();
-      final label = event == '取消' ? '取消' : '整餐含已记，替换明细';
-      if (event == '取消' || find.text(label).evaluate().isNotEmpty) {
-        await press(t, label);
-        expect(find.text('整餐含已记，替换明细'), findsNothing);
-      }
-      if (event != '取消') {
-        expect(l.entries, isEmpty);
-        expect(l.tableMeals, isEmpty);
-      }
-      now = DateTime(2026, 12, 29, 18);
-      await store.setPref('active', '1');
-      await l.reload();
-      await t.pumpAndSettle();
-      expect(l.forMeal(dinner).single, old);
-      expect(l.pendingDraft?.id, draftId);
-      expect(l.pendingDraft?.totalKcal, 480);
-      expect(before - l.previewRemaining, 480);
-      expect(l.eaten, 116);
-    });
-  }
 }

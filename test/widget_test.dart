@@ -140,7 +140,16 @@ void main() {
     expect(rows.single['completion_tokens'], greaterThan(0));
     final imageTokens = rows.single['prompt_tokens'] as int;
     await AiService.estimate(store, 'consult', snapshot);
-    expect(imageTokens - (rows.last['prompt_tokens'] as int), 600);
+    // Photos also add a separate system instruction. Exclude that text
+    // when checking that each of the two images costs 300 estimated tokens.
+    int systemTokens(Map body) {
+      final text = body['messages'][0]['content'] as String;
+      final ascii = text.runes.where((r) => r <= 127).length;
+      return (ascii + 3) ~/ 4 + text.runes.length - ascii;
+    }
+
+    final extraText = systemTokens(bodies.first) - systemTokens(bodies.last);
+    expect(imageTokens - (rows.last['prompt_tokens'] as int) - extraText, 600);
     includeUsage = true;
     expect((await AiService.estimate(store, 'log', snapshot)).advice, '下一餐建议');
     expect(bodies.last['messages'][0]['content'], contains('next_meal_advice'));

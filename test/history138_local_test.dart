@@ -236,13 +236,10 @@ void main() {
     expect(ledger.estimatedKcal, 0);
     await press('只留记录');
     expect((await ledger.tableHistory(1)).single.kcal, isNull);
-    await press('设为常吃的午餐');
-    await press('已记全，设为参考');
-    expect((await ready('午餐')).kcal, 474);
-    await t.pumpAndSettle();
+    expect(find.text('设为常吃的午餐'), findsNothing);
     await press('撤销合餐');
     await press('撤销');
-    expect((await ledger.tableHistory(1)).single.day, ledger.date);
+    expect(await ledger.tableHistory(1), isEmpty);
     await ledger.select(2);
     await t.pump();
     expect(find.textContaining('清蒸鱼'), findsNothing);

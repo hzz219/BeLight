@@ -45,9 +45,8 @@ class _TestLedger extends Ledger {
     List<RowData> items,
     String category,
     String comment,
-    bool warning, {
-    MealConflict? conflict,
-  }) async {
+    bool warning,
+  ) async {
     saves++;
     entries = [
       for (final item in items)

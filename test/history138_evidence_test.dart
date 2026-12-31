@@ -214,13 +214,13 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('2026-12-28'));
       await t.pumpAndSettle();
-      final choose = find.text('设为常吃的晚餐');
-      await t.ensureVisible(choose);
-      await t.pumpAndSettle();
-      await t.tap(choose);
-      await t.pumpAndSettle();
-      expect(find.textContaining('清单里没有明确的主食记录'), findsOneWidget);
-      await t.tap(find.text('已记全，设为参考'));
+      expect(find.text('设为常吃的晚餐'), findsNothing);
+      await ledger.setTableBasis(
+        '晚餐',
+        (await ledger.tableBases(
+          '晚餐',
+        )).firstWhere((b) => b.id.contains('2026-12-28')),
+      );
       await t.pumpAndSettle();
       final manual = ledger.tableFor('晚餐')!;
       expect(manual.kcal, 480);

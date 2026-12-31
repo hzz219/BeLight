@@ -14,7 +14,6 @@ import 'profiles.dart';
 import 'steps.dart';
 import 'step_sources.dart';
 import 'step_entry.dart';
-import 'table_capture.dart';
 
 class SettingsPage extends StatefulWidget {
   final bool stepsOnly;
@@ -27,10 +26,6 @@ class _SettingsPageState extends State<SettingsPage> {
   static const files = MethodChannel('pure_deficit/documents');
   List<ApiProvider> providers = [];
   ApiStats? stats;
-  AiDestination? tableDest;
-  int? permissionOwner;
-  int permissionSession = 0;
-  bool tableEnabled = false, oldGrant = false;
   final testResults = <String, String>{};
   String? testing, error;
   bool busy = false;
@@ -43,26 +38,11 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> load() async {
-    final owner = context.read<Ledger>().profile?.id,
-        session = context.read<Ledger>().session;
     final db = store;
     final apis = db.apis;
     final saved = await apis.list(), usage = await apis.stats();
-    final dest = owner == null ? null : await AiDestination.current(db);
-    final enabled =
-        dest != null &&
-        await TablePermission.allowed(owner!, dest, session: session);
-    final stale =
-        owner != null &&
-        !enabled &&
-        await TablePermission.hasGrant(owner, session: session);
     if (mounted) {
       setState(() {
-        oldGrant = stale;
-        permissionOwner = owner;
-        permissionSession = session;
-        tableEnabled = enabled;
-        tableDest = dest;
         providers = saved;
         stats = usage;
       });
@@ -183,7 +163,6 @@ class _SettingsPageState extends State<SettingsPage> {
     )) {
       return;
     }
-    await TablePermission.resetAll();
     await ledger.steps.stopContinuous();
     await ledger.store.importJson(raw);
     clearComposerInputs(ledger);
@@ -484,44 +463,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       style: TextStyle(fontSize: 13),
                     ),
                   ),
-                  if (permissionOwner != null &&
-                      permissionOwner == ledger.profile?.id &&
-                      permissionSession == ledger.session)
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      value: tableEnabled,
-                      title: const Text('允许当前角色发送整桌照'),
-                      subtitle: Text(
-                        '${tableDisclosure(tableDest)} 关闭后停止后续发送，已发出的请求无法撤回。',
-                      ),
-                      onChanged: busy || tableDest == null
-                          ? null
-                          : (value) => run(() async {
-                              await TablePermission.set(
-                                permissionOwner!,
-                                value ? tableDest : null,
-                                session: permissionSession,
-                              );
-                              await load();
-                            }),
-                    ),
-                  if (oldGrant &&
-                      permissionOwner != null &&
-                      permissionOwner == ledger.profile?.id &&
-                      permissionSession == ledger.session)
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => run(() async {
-                              await TablePermission.set(
-                                permissionOwner!,
-                                null,
-                                session: permissionSession,
-                              );
-                              await load();
-                            }),
-                      child: const Text('清除该角色在旧接口的发送许可'),
-                    ),
                   if (busy && stats == null) const LinearProgressIndicator(),
                   if (stats != null && providers.isEmpty)
                     const Padding(

@@ -86,7 +86,7 @@ void main() {
     }
   });
 
-  test('智谱连接、文字、个人照片、多图和整桌按实际请求解析响应', () async {
+  test('智谱连接、文字、个人照片、多图按实际请求解析响应', () async {
     for (final url in [base, '$base/', '$base/chat/completions/']) {
       expect(
         ApiConfig(url, '', model).endpoint.toString(),
@@ -117,13 +117,6 @@ void main() {
           );
           expect(result.items.single['kcal'], 120);
         }
-        final table = await AiService.readTable(
-          store,
-          images.first,
-          destination: target,
-          stillAllowed: () async => true,
-        );
-        expect(table.dishes, ['米饭']);
       },
       () => MockClient((r) async {
         final call = calls++;
@@ -143,7 +136,7 @@ void main() {
           final count = call == 3 ? 2 : 1;
           expect(content.length, count + 1);
           expect(content.first['type'], 'text');
-          expect(content.first['text'], contains(call == 4 ? '识别这桌菜' : '米饭'));
+          expect(content.first['text'], contains('米饭'));
           for (int i = 0; i < count; i++) {
             expect(content[i + 1], {
               'type': 'image_url',
@@ -155,11 +148,6 @@ void main() {
         }
         final data = switch (call) {
           0 => {'ok': true},
-          4 => {
-            'dishes': ['米饭'],
-            'confidence': 'high',
-            'advice': '搭配青菜',
-          },
           _ => {
             'items': [
               {'name': '米饭', 'kcal': 120},
@@ -185,7 +173,7 @@ void main() {
         );
       }),
     );
-    expect(calls, 5);
+    expect(calls, 4);
     expect(
       jsonEncode(await store.db.query('api_usage_logs')),
       isNot(matches('synthetic|米饭|base64|sample')),

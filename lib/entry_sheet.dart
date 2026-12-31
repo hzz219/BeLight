@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'ai_draft.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'dart:convert';
@@ -7,10 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'ai.dart';
-import 'table_capture.dart';
-import 'table_panel.dart';
 import 'domain.dart';
-import 'meal_history.dart' show mainMealSlots;
 import 'ledger.dart';
 import 'food_library.dart';
 import 'quick_food_sheet.dart';
@@ -155,22 +153,26 @@ Future<List<XFile>> pickForComposer(
   bool consult,
   String? lockedMealType,
 ) async {
-  await ledger.store.setPref(
-    'pending_photo',
-    jsonEncode({
-      'id': ledger.profile!.id,
-      'session': ledger.session,
-      'consult': consult,
-      'category': lockedMealType,
-    }),
-  );
+  final intent = jsonEncode({
+    'id': ledger.profile!.id,
+    'session': ledger.session,
+    'consult': consult,
+    'category': lockedMealType,
+    'token': DateTime.now().microsecondsSinceEpoch,
+  });
+  await ledger.store.db.transaction((tx) async {
+    await tx.delete('prefs', where: "key IN ('table_capture','pending_photo')");
+    await tx.insert('prefs', {'key': 'pending_photo', 'value': intent});
+  });
   try {
+    ledger.beginLocalCapture();
     return await PhotoService.pick(source);
   } finally {
+    ledger.endLocalCapture();
     await ledger.store.db.delete(
       'prefs',
-      where: 'key=?',
-      whereArgs: ['pending_photo'],
+      where: "key='pending_photo' AND value=?",
+      whereArgs: [intent],
     );
   }
 }
@@ -198,113 +200,43 @@ void clearComposerInputs(Ledger ledger) {
   }
 }
 
-Future<ImageSource?> choosePhotoSource(
-  BuildContext c, {
-  bool allowTable = false,
-  String? initialMeal,
-}) async {
+Future<ImageSource?> choosePhotoSource(BuildContext c) async {
   final ledger = c.read<Ledger>();
   final session = ledger.session, day = ledger.date, owner = ledger.profile?.id;
   bool current() =>
       ledger.session == session &&
       ledger.date == day &&
       ledger.profile?.id == owner;
-  var slot = mainMealSlots.contains(initialMeal)
-      ? initialMeal!
-      : ledger.tableSlot;
   final dest = await AiDestination.current(ledger.store);
   if (!c.mounted || !current()) return null;
-  final choice = await showModalBottomSheet<Object>(
+  final choice = await showModalBottomSheet<ImageSource>(
     context: c,
     isScrollControlled: true,
-    builder: (d) => StatefulBuilder(
-      builder: (context, update) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (allowTable)
-                Text('拍照记录', style: Theme.of(d).textTheme.titleLarge),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(_scope(dest)),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_camera_outlined),
-                title: Text(allowTable ? '拍个人餐' : '拍摄照片'),
-                onTap: () => Navigator.pop(d, ImageSource.camera),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: const Text('从相册选择'),
-                onTap: () => Navigator.pop(d, ImageSource.gallery),
-              ),
-              if (allowTable) ...[
-                const Divider(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final meal in mainMealSlots)
-                        ChoiceChip(
-                          label: Text(meal),
-                          selected: slot == meal,
-                          onSelected: (_) => update(() => slot = meal),
-                        ),
-                    ],
-                  ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.table_restaurant_outlined),
-                  title: const Text('拍整桌'),
-                  subtitle: Text(
-                    ledger.tableFor(slot)?.hasPhoto == true
-                        ? '重新拍照或从相册选图，将替换这餐的原图'
-                        : '拍照或从相册选图',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.pop(d, slot),
-                ),
-                if (ledger.tableFor(slot)?.hasPhoto == true)
-                  ListTile(
-                    leading: const Icon(Icons.receipt_long_outlined),
-                    title: Text('查看$slot整桌记录'),
-                    subtitle: const Text('查看识别结果或记录我的份量'),
-                    onTap: () => Navigator.pop(d, (view: slot)),
-                  ),
-              ],
-            ],
-          ),
+    builder: (d) => SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(_scope(dest)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('拍摄照片'),
+              onTap: () => Navigator.pop(d, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('从相册选择'),
+              onTap: () => Navigator.pop(d, ImageSource.gallery),
+            ),
+          ],
         ),
       ),
     ),
   );
-  if (!c.mounted || !current()) return null;
-  Future<void> take(BuildContext context, {String? meal}) =>
-      captureTable(context, meal: meal, showOptions: true);
-  if (choice is String || choice is ({String view})) {
-    final meal = choice is String ? choice : (choice as ({String view})).view;
-    final before = ledger.tableFor(meal)?.token;
-    if (choice is String) {
-      await take(c, meal: meal);
-      if (!c.mounted || !current() || before == ledger.tableFor(meal)?.token) {
-        return null;
-      }
-    }
-    if (ledger.tableFor(meal)?.hasPhoto != true) return null;
-    final category = await showTableResult(
-      c,
-      meal,
-      capture: take,
-      retry: retryTable,
-    );
-    if (category != null && c.mounted && current()) {
-      await openComposer(c, category: category);
-    }
-    return null;
-  }
-  return choice as ImageSource?;
+  return c.mounted && current() ? choice : null;
 }
 
 Future<List<String>> stagePhotos(List<XFile> files, int capacity) async {
@@ -327,6 +259,7 @@ Future<void> openComposer(
   bool photo = false,
   String? category,
   List<XFile> recovered = const [],
+  Uint8List? historyPhoto,
   PendingAiDraft? restore,
 }) async {
   final ledger = c.read<Ledger>();
@@ -339,19 +272,14 @@ Future<void> openComposer(
   final lockedMealType = category ?? restore?.lockedMealType;
   var paths = [...?restore?.imagePaths];
   var truncated = false;
-  if (photo || recovered.isNotEmpty) {
+  final day = ledger.date;
+  if (historyPhoto != null) {
+    paths = [(await DraftStorage.imageFile(historyPhoto)).path];
+  } else if (photo || recovered.isNotEmpty) {
     try {
       var files = recovered;
       if (files.isEmpty) {
-        final source = await choosePhotoSource(
-          c,
-          allowTable:
-              !consult &&
-              restore == null &&
-              (lockedMealType == null ||
-                  mainMealSlots.contains(lockedMealType)),
-          initialMeal: lockedMealType,
-        );
+        final source = await choosePhotoSource(c);
         if (source == null ||
             !c.mounted ||
             ledger.profile?.id != owner ||
@@ -369,6 +297,7 @@ Future<void> openComposer(
     }
   }
   if (!c.mounted ||
+      ledger.date != day ||
       ledger.profile?.id != owner ||
       ledger.session != generation) {
     if (restore == null) await Future.wait(paths.map(DraftStorage.release));
@@ -421,13 +350,26 @@ Future<void> openComposer(
 
 Future<void> recoverComposer(BuildContext context) async {
   final ledger = context.read<Ledger>();
-  try {
-    if (await recoverTable(context)) return;
-  } catch (_) {
-    if (context.mounted) notice(context, '照片恢复暂时不可用');
+  // A legacy and a personal intent can share the same picker receipt.
+  // Discard ambiguous results locally instead of attaching them to a new meal.
+  final values = await ledger.store.photoReceipts();
+  final legacy = values['table_capture'], pending = values['pending_photo'];
+  if (legacy != null && legacy.isNotEmpty) {
+    try {
+      await ImagePicker().retrieveLostData();
+    } catch (_) {
+      if (context.mounted) notice(context, '旧照片恢复失败，请重新选择');
+    } finally {
+      await ledger.store.db.delete(
+        'prefs',
+        where: pending == null
+            ? "key='table_capture' AND value=?"
+            : "(key='table_capture' AND value=?) OR (key='pending_photo' AND value=?)",
+        whereArgs: [legacy, if (pending != null) pending],
+      );
+    }
     return;
   }
-  final pending = await ledger.store.pref('pending_photo');
   if (pending == null) return;
   try {
     final info = jsonDecode(pending) as Map;
@@ -435,6 +377,7 @@ Future<void> recoverComposer(BuildContext context) async {
     if (lost.exception != null) throw lost.exception!;
     final files = lost.files ?? [];
     if (files.isEmpty ||
+        await ledger.store.pref('pending_photo') != pending ||
         ledger.profile?.id != info['id'] ||
         ledger.session != (info['session'] ?? 0)) {
       return;
@@ -452,8 +395,8 @@ Future<void> recoverComposer(BuildContext context) async {
   } finally {
     await ledger.store.db.delete(
       'prefs',
-      where: 'key=?',
-      whereArgs: ['pending_photo'],
+      where: "key='pending_photo' AND value=?",
+      whereArgs: [pending],
     );
   }
 }
@@ -709,7 +652,7 @@ class _EntrySheetState extends State<EntrySheet> {
         !await confirm(context, '替换已有草稿？', '新结果生成后会替换上一份待确认草稿。', '继续分析')) {
       return;
     }
-    if (!mounted) return;
+    if (!mounted || busy) return;
     setState(() {
       busy = true;
       error = '';
@@ -783,6 +726,8 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 
   Future<void> save() async {
+    final route = ModalRoute.of(context);
+    if (busy || route?.isCurrent != true) return;
     if (ledger.profile?.id != owner || ledger.session != generation) return;
     if (consulting) {
       setState(() => consulting = false);
@@ -792,42 +737,24 @@ class _EntrySheetState extends State<EntrySheet> {
     setState(() => busy = true);
     try {
       final l = context.read<Ledger>();
-      final target = await resolveTableConflict(context, category, items);
-      if (target == null ||
-          !mounted ||
-          l.profile?.id != owner ||
-          l.session != generation) {
-        if (mounted) setState(() => busy = false);
-        return;
-      }
       final source = widget.reuseSource;
       if (source != null) {
         await l.reuseMealLog(
           source: source,
-          targetMealType: target.category,
-          conflict: target.conflict,
+          targetMealType: category,
           editedItems: items,
           editedTotalKcal: sumCalories(items),
         );
-        if (mounted) Navigator.pop(context, true);
+        if (mounted && route!.isCurrent) Navigator.pop(context, true);
         return;
       }
       if (estimate == null) {
-        await l.add(
-          items,
-          target.category,
-          '',
-          false,
-          conflict: target.conflict,
-        );
+        await l.add(items, category, '', false);
       } else {
-        await l.confirmDraft(
-          snapshot(l, meal: target.category),
-          conflict: target.conflict,
-        );
+        await l.confirmDraft(snapshot(l, meal: category));
       }
       HapticFeedback.lightImpact();
-      if (mounted) {
+      if (mounted && route!.isCurrent) {
         Navigator.pop(context);
       }
     } catch (e) {
@@ -1042,7 +969,7 @@ class _EntrySheetState extends State<EntrySheet> {
                   decoration: InputDecoration(
                     labelText: imagePaths.isEmpty ? '文字描述' : '补充备注',
                     hintText: imagePaths.isNotEmpty
-                        ? '可选：补充食用说明，如‘图1是全部、图2是吃剩的，请扣减剩余’或‘只吃了一半’'
+                        ? '可选：如“我吃了两碗面”“只吃了一半”或“图2是吃剩的”'
                         : category == '运动'
                         ? '输入运动描述，如：快走 35 分钟'
                         : '输入食物描述，如：一碗牛肉面加一个卤蛋',
@@ -1067,16 +994,35 @@ class _EntrySheetState extends State<EntrySheet> {
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,
                   children: [
-                    TextButton.icon(
-                      onPressed: busy || checking ? null : analyze,
-                      icon: analyzing
-                          ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_awesome, size: 16),
-                      label: Text(estimate == null ? '开始 AI 分析' : '重新估算'),
-                    ),
+                    if (imagePaths.isNotEmpty && estimate == null)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: busy || checking ? null : analyze,
+                        icon: analyzing
+                            ? const SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.auto_awesome, size: 16),
+                        label: const Text('开始 AI 分析'),
+                      )
+                    else
+                      TextButton.icon(
+                        onPressed: busy || checking ? null : analyze,
+                        icon: analyzing
+                            ? const SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.auto_awesome, size: 16),
+                        label: Text(estimate == null ? '开始 AI 分析' : '重新估算'),
+                      ),
                     TextButton.icon(
                       onPressed: busy ? null : manual,
                       icon: const Icon(Icons.add, size: 16),
@@ -1099,6 +1045,8 @@ class _EntrySheetState extends State<EntrySheet> {
                   child: Text(error, style: TextStyle(color: c.error)),
                 ),
               if (items.isNotEmpty) ...[
+                if (imagePaths.isNotEmpty && !consulting)
+                  Text('计入 ${ledger.date} · $category，请核对自己的份量，点明细修改或删除多余项。'),
                 Row(
                   children: [
                     Expanded(

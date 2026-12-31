@@ -148,30 +148,16 @@ void main() {
   }
 
   Future<void> press(WidgetTester t, String label) => tap(t, find.text(label));
-  Future<void> view(WidgetTester t) async {
-    if (find.text('完成').evaluate().isNotEmpty) return;
-    await press(t, '拍照');
-    await press(t, '查看晚餐整桌记录');
-  }
-
   Future<void> record(
     WidgetTester t,
     String name,
     int kcal, {
     String? action,
   }) async {
-    if (action == null) {
-      await tap(
-        t,
-        find.byWidgetPredicate(
-          (w) => w is Text && w.semanticsLabel == '个人记录，文字',
-        ),
-      );
-    } else {
-      await view(t);
-      await press(t, '调整整餐');
-      await press(t, action);
-    }
+    await tap(
+      t,
+      find.byWidgetPredicate((w) => w is Text && w.semanticsLabel == '个人记录，文字'),
+    );
     await press(t, 'AI 识别');
     await press(t, '手动添加明细');
     final fields = find.descendant(
@@ -181,12 +167,12 @@ void main() {
     await t.enterText(fields.at(0), name);
     await t.enterText(fields.at(1), '$kcal');
     await press(t, '保存');
-    if (action == null) {
-      await tap(t, find.widgetWithText(ChoiceChip, dinner));
-    }
-    final conflict = l.tableFor(dinner)?.kcal != null && action != '另记加饭或饮料';
+    await tap(
+      t,
+      find.widgetWithText(ChoiceChip, action == '另记加饭或饮料' ? '加餐' : dinner),
+    );
     await press(t, '确认入账');
-    if (conflict) await press(t, action == '记录个人餐' ? '整餐替换暂估' : '计入这顿');
+    expect(find.textContaining('已有合餐记录'), findsNothing);
   }
 
   String visible(WidgetTester t) => t
@@ -304,10 +290,10 @@ void main() {
       if (history) {
         await press(t, today);
       } else {
-        await view(t);
+        expect(find.textContaining('查看晚餐整桌记录'), findsNothing);
       }
       final text = visible(t);
-      expect(text, contains('清蒸鱼'));
+      if (history) expect(text, contains('清蒸鱼'));
       debugPrint(
         'PROBE ${history ? "历史" : "首页"} ${text.split("\n").where((v) => v.contains("主食") || v.contains("暂估") || v.contains("未知")).join(" / ")}',
       );
@@ -323,7 +309,7 @@ void main() {
     await shoot();
     await mount(t);
     await check(t, 0, total);
-    await view(t);
+    await tap(t, find.byTooltip('预算与暂估明细'));
     expect(visible(t), contains('主食'));
     expect(visible(t), contains('暂估'));
   });

@@ -1,7 +1,7 @@
 name: pure_deficit
 description: 轻缺口，本地饮食、运动与体重记录。
 publish_to: none
-version: 2.4.2+23
+version: 2.4.3+24
 environment:
   sdk: ^3.8.1
 dependencies:

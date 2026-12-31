@@ -266,6 +266,7 @@ class StepSync {
     if (notifications != null) unawaited(StepNotifications.cancel());
     final dayKey = key;
     _cancelVivo();
+    _poll?.cancel();
     _lastRead = null;
     _binding++;
     _generation++;
@@ -394,6 +395,7 @@ class StepSync {
         });
     if (!saved || !current()) return false;
     _cancelVivo();
+    _poll?.cancel();
     _lastRead = null;
     _binding++;
     mi = value == null && previous?['source'] == 'mi';
@@ -418,12 +420,57 @@ class StepSync {
   StepSource? source;
   StepNotifications? notifications;
   bool _foreground = true;
+  int _foregroundEpoch = 0;
+  bool _pollEnabled = false;
+  Timer? _poll;
+  static const _interval = Duration(minutes: 1);
+
+  // One outstanding wake-up, tied to the current foreground binding. The
+  // ledger owns the 04:00 transition. Never poll yesterday's midnight totals.
+  void _schedulePoll() {
+    _poll?.cancel();
+    final stamp = now();
+    if (!_pollEnabled ||
+        source == null ||
+        needsPermission ||
+        (manual && !follow) ||
+        _day != logicalDate(stamp) ||
+        (stamp.hour < 4 &&
+            (source == StepSource.vivo || notifications != null))) {
+      return;
+    }
+    final last = _lastRead;
+    final delay = last == null || stamp.isBefore(last)
+        ? _interval
+        : _interval - stamp.difference(last);
+    _poll = Timer(delay.isNegative ? Duration.zero : delay, () {
+      if (!_foreground || _day != logicalDate(now())) return;
+      if (connecting || starting || _writing == _generation) {
+        _poll = Timer(_interval, _schedulePoll);
+        return;
+      }
+      unawaited(refresh(automatic: true));
+    });
+  }
+
   void setForeground(bool active) {
+    if (_foreground && !active) _foregroundEpoch++;
     _foreground = active;
-    if (!active && notifications != null && _writing != _generation) {
+    _pollEnabled = active;
+    if (!active) _poll?.cancel();
+    // An explicit permission dialog may itself pause the activity. Invalidate
+    // other in-flight reads before they can commit a queued snapshot.
+    final reading = _reading == _generation && !_prompting;
+    if (!active &&
+        _writing != _generation &&
+        (notifications != null || reading)) {
+      if (reading) {
+        _cancelVivo();
+        if (showLoading) status = 'empty';
+      }
       _generation++;
       _prompting = false;
-      unawaited(StepNotifications.cancel());
+      if (notifications != null) unawaited(StepNotifications.cancel());
     }
   }
 
@@ -562,6 +609,7 @@ class StepSync {
     starting = false;
     serviceNote = null;
     _cancelVivo();
+    _poll?.cancel();
     _lastRead = null;
     _binding++;
     mi = false;
@@ -714,9 +762,11 @@ class StepSync {
     final owner = _owner;
     final dayKey = key;
     final selected = app?.preference ?? target.name;
+    var epoch = _foregroundEpoch;
     _connecting = scope;
     changed();
     bool current() =>
+        epoch == _foregroundEpoch &&
         canEdit(scope, opened) &&
         (valid?.call() ?? true) &&
         _writing != _generation &&
@@ -728,8 +778,11 @@ class StepSync {
       var data = app != null
           ? await app.read(start, end, null, current)
           : await _readSource(target, true, start, end);
-      if (!current()) return 'cancelled';
       if (data['status'] == 'granted' && app == null) {
+        // The permission UI may have paused the activity. Only its explicit
+        // grant allows the new read to start in the next foreground epoch.
+        epoch = _foregroundEpoch;
+        if (!current()) return 'cancelled';
         end = now();
         data = await _readSource(target, false, start, end);
       }
@@ -737,7 +790,9 @@ class StepSync {
       if (data['status'] != 'ok') return data['status'] as String? ?? 'failed';
       final amount = data['count'];
       final system = target == StepSource.system;
-      if (amount == 0 && (target != StepSource.vivo || (count ?? 0) > 0)) {
+      if (amount == 0 &&
+          ((target != StepSource.vivo && target != StepSource.health) ||
+              (count ?? 0) > 0)) {
         return 'empty';
       }
       if (target == StepSource.vivo &&
@@ -771,7 +826,7 @@ class StepSync {
           false,
           null,
         ]),
-        'ms': stampNow.millisecondsSinceEpoch,
+        'ms': end.millisecondsSinceEpoch,
         'state': 'ok',
       });
       // A queued response from the previous source cannot overwrite the
@@ -803,6 +858,7 @@ class StepSync {
       if (!written || scope != binding) return 'cancelled';
       reset();
       bind(owner, _day, selected, row, null, poll);
+      _schedulePoll();
       if (token != null) unawaited(_stop(token, owner));
       changed();
       return 'ok';
@@ -811,7 +867,12 @@ class StepSync {
     } finally {
       if (_connecting == scope) {
         _connecting = null;
-        if (scope == binding) changed();
+        if (scope == binding) {
+          if (epoch != _foregroundEpoch && _foreground) {
+            unawaited(refresh(automatic: true));
+          }
+          changed();
+        }
       }
     }
   }
@@ -838,6 +899,7 @@ class StepSync {
     if (scope != binding) return;
     serviceNote = null;
     _cancelVivo();
+    _poll?.cancel();
     _lastRead = null;
     _binding++;
     mi = false;
@@ -877,7 +939,8 @@ class StepSync {
   }
 
   Future<void> refresh({bool ask = false, bool automatic = false}) async {
-    if (connecting || (automatic && _reading == _generation)) {
+    if (connecting ||
+        (automatic && (!_foreground || _reading == _generation))) {
       return;
     }
     final selected = source;
@@ -909,11 +972,14 @@ class StepSync {
       return;
     }
     final token = ++_generation;
-    var end = now();
+    var epoch = _foregroundEpoch;
+    final attemptedAt = now();
+    var end = attemptedAt;
     final start = stepStart(end);
     final offset = end.timeZoneOffset;
     bool current() =>
         token == _generation &&
+        epoch == _foregroundEpoch &&
         logicalDate(now()) == _day &&
         now().timeZoneOffset == offset &&
         stepStart(now()) == start &&
@@ -923,17 +989,23 @@ class StepSync {
     final before = (status, count, time, continuous, manualMode, mi);
     final scope = _scope;
     final last = _lastRead;
+    // A denied request returned no data. Once access is restored, read
+    // once without prompting, then throttle the new authorized session.
     final recent =
         automatic &&
+        !needsPermission &&
         last != null &&
         !end.isBefore(last) &&
         last.timeZoneOffset == offset &&
-        end.difference(last) < const Duration(minutes: 1);
+        end.difference(last) < _interval;
     var attempted = false;
     try {
       var revoked = false;
-      if ((recent && !needsPermission) ||
-          (selected == StepSource.vivo && end.hour < 4)) {
+      if (automatic && needsPermission) {
+        if (await _revoked() || !current()) return;
+        status = 'empty';
+      }
+      if (recent || (selected == StepSource.vivo && end.hour < 4)) {
         revoked = await _revoked();
         if (!current()) return;
         if (!revoked) {
@@ -944,7 +1016,10 @@ class StepSync {
           return;
         }
       }
+      // Persist a revoked access check too, so a restart cannot restore
+      // an earlier "ok" poll after its corresponding snapshot was removed.
       attempted = true;
+      _lastRead = attemptedAt;
       if (count == null && (!automatic || status == 'off')) {
         status = 'loading';
         changed();
@@ -991,6 +1066,11 @@ class StepSync {
                 previous: previous,
               )
             : await _readSource(selected, requestPermission, start, end);
+        if (token != _generation) return;
+        if (requestPermission && response['status'] == 'granted') {
+          epoch = _foregroundEpoch;
+        }
+        _prompting = false;
         if (!current()) return;
         if ((notifications != null || selected == StepSource.vivo) &&
             dayKey(now()) != dayKey(end)) {
@@ -999,7 +1079,8 @@ class StepSync {
         }
         if (response['status'] == 'granted' && requestPermission) {
           requestPermission = false;
-        } else if (notifications != null &&
+        } else if (!automatic &&
+            notifications != null &&
             response['status'] == 'failed' &&
             retries++ < 20) {
           // A cold process can resume before its window has focus. A full
@@ -1010,9 +1091,11 @@ class StepSync {
           }
           await Future<void>.delayed(const Duration(milliseconds: 250));
           if (!current() || !_foreground) return;
-        } else if (response['status'] == 'busy' && retries++ < 50) {
+        } else if (!automatic &&
+            response['status'] == 'busy' &&
+            retries++ < 50) {
           await Future<void>.delayed(const Duration(milliseconds: 300));
-          if (!current()) return;
+          if (!current() || !_foreground) return;
         } else {
           break;
         }
@@ -1021,6 +1104,7 @@ class StepSync {
       final sensor = selected == StepSource.sensor;
       final raw = response['count'] as int?;
       var state = response['status'] as String;
+      if (automatic && state == 'busy') state = 'failed';
       if ((selected == StepSource.health || selected == StepSource.vivo) &&
           state == 'ok' &&
           raw == 0 &&
@@ -1241,6 +1325,7 @@ class StepSync {
             }),
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
+        if (!current()) throw StateError('expired');
       });
       if (!current()) return;
       if (next != null) mi = fromMi;
@@ -1291,13 +1376,12 @@ class StepSync {
           status = before.$1 == 'loading' ? 'ok' : before.$1;
         }
         if (attempted && current() && scope == _scope && status != 'clock') {
-          _lastRead = now();
           try {
             await store.setPref(
               _pollKey,
               jsonEncode({
                 'scope': scope,
-                'ms': _lastRead!.millisecondsSinceEpoch,
+                'ms': attemptedAt.millisecondsSinceEpoch,
                 'state': status,
               }),
             );
@@ -1307,6 +1391,7 @@ class StepSync {
         }
         if (token == _generation) {
           _reading = null;
+          _schedulePoll();
           if (!automatic ||
               before != (status, count, time, continuous, manualMode, mi)) {
             changed();

@@ -177,10 +177,6 @@ Future<List<XFile>> pickForComposer(
   }
 }
 
-String _scope(AiDestination? dest) => dest == null
-    ? 'AI 接口、模型或密钥未就绪。可手动填写，照片不会自动发送。'
-    : '点击 AI 分析才会向 ${dest.label} 发送照片、描述、档案、体重及今日明细。请避开人脸。';
-
 /// Unsubmitted input stays separate from the persisted, estimated AI draft.
 /// Its staged files are reclaimed by restoreDrafts on the next cold start.
 typedef _Input = ({
@@ -189,7 +185,8 @@ typedef _Input = ({
   String category,
   List<RowData> items,
 });
-final _inputs = Expando<Map<(int, int, bool), _Input>>();
+typedef _InputKey = (int, int, bool, String, String?, String?);
+final _inputs = Expando<Map<_InputKey, _Input>>();
 void clearComposerInputs(Ledger ledger) {
   final old = _inputs[ledger];
   _inputs[ledger] = null;
@@ -207,8 +204,6 @@ Future<ImageSource?> choosePhotoSource(BuildContext c) async {
       ledger.session == session &&
       ledger.date == day &&
       ledger.profile?.id == owner;
-  final dest = await AiDestination.current(ledger.store);
-  if (!c.mounted || !current()) return null;
   final choice = await showModalBottomSheet<ImageSource>(
     context: c,
     isScrollControlled: true,
@@ -217,10 +212,6 @@ Future<ImageSource?> choosePhotoSource(BuildContext c) async {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(_scope(dest)),
-            ),
             ListTile(
               leading: const Icon(Icons.photo_camera_outlined),
               title: const Text('拍摄照片'),
@@ -448,6 +439,7 @@ class _EntrySheetState extends State<EntrySheet> {
   bool busy = false, analyzing = false, kept = false;
   late final Ledger ledger;
   late final int owner, generation;
+  late final String openedDay;
   AiDestination? dest;
   bool checking = true;
   @override
@@ -455,6 +447,7 @@ class _EntrySheetState extends State<EntrySheet> {
     super.initState();
     ledger = context.read<Ledger>();
     owner = ledger.profile!.id;
+    openedDay = ledger.date;
     generation = ledger.session;
     if (widget.reuseSource == null) {
       AiDestination.current(ledger.store).then((value) {
@@ -468,8 +461,15 @@ class _EntrySheetState extends State<EntrySheet> {
     }
   }
 
-  _Input? get savedInput =>
-      _inputs[ledger]?[(owner, generation, widget.consult)];
+  _InputKey get _inputKey => (
+    owner,
+    generation,
+    widget.consult,
+    openedDay,
+    widget.lockedMealType,
+    dest?.binding,
+  );
+  _Input? get savedInput => _inputs[ledger]?[_inputKey];
   void keepInput() {
     if (estimate != null ||
         ledger.profile?.id != owner ||
@@ -480,7 +480,7 @@ class _EntrySheetState extends State<EntrySheet> {
     final map = _inputs[ledger] ??= {};
     final old = savedInput;
     if (old != null) return;
-    map[(owner, generation, widget.consult)] = (
+    map[_inputKey] = (
       paths: [...imagePaths],
       text: note.text,
       category: category,
@@ -490,7 +490,7 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 
   void restoreInput() {
-    final input = _inputs[ledger]?.remove((owner, generation, widget.consult));
+    final input = _inputs[ledger]?.remove(_inputKey);
     if (input == null) return;
     setState(() {
       note.text = input.text;
@@ -503,7 +503,7 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 
   void forgetInput() {
-    final input = _inputs[ledger]?.remove((owner, generation, widget.consult));
+    final input = _inputs[ledger]?.remove(_inputKey);
     for (final path in input?.paths ?? const <String>[]) {
       unawaited(DraftStorage.release(path));
     }
@@ -633,7 +633,10 @@ class _EntrySheetState extends State<EntrySheet> {
   }
 
   Future<void> analyze() async {
-    if (busy || ledger.profile?.id != owner || ledger.session != generation) {
+    if (busy ||
+        ledger.date != openedDay ||
+        ledger.profile?.id != owner ||
+        ledger.session != generation) {
       return;
     }
     final l = context.read<Ledger>();
@@ -772,6 +775,13 @@ class _EntrySheetState extends State<EntrySheet> {
     final c = Theme.of(context).colorScheme;
     final total = sumCalories(items);
     final reusing = widget.reuseSource != null;
+    final width = MediaQuery.sizeOf(context).width;
+    final labelSize = MediaQuery.textScalerOf(context).scale(14);
+    final photoStyle = width < 172 + labelSize * 10
+        ? OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          )
+        : null;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -837,21 +847,17 @@ class _EntrySheetState extends State<EntrySheet> {
                 ],
               ),
               if (!reusing) ...[
-                Text(
-                  checking ? '正在检查 AI 接口…' : _scope(dest),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                if (savedInput != null && estimate == null)
+                if (savedInput != null &&
+                    estimate == null &&
+                    imagePaths.isEmpty &&
+                    note.text.isEmpty &&
+                    items.isEmpty)
                   Wrap(
                     children: [
-                      if (!busy &&
-                          imagePaths.isEmpty &&
-                          note.text.isEmpty &&
-                          items.isEmpty)
-                        TextButton(
-                          onPressed: restoreInput,
-                          child: const Text('继续上次暂留的输入'),
-                        ),
+                      TextButton(
+                        onPressed: busy ? null : restoreInput,
+                        child: const Text('继续上次暂留的输入'),
+                      ),
                       TextButton(
                         onPressed: busy ? null : forgetInput,
                         child: const Text('清除上次暂留'),
@@ -862,6 +868,7 @@ class _EntrySheetState extends State<EntrySheet> {
                   children: [
                     Expanded(
                       child: OutlinedButton.icon(
+                        style: photoStyle,
                         onPressed: busy || checking
                             ? null
                             : () => pick(ImageSource.camera),
@@ -872,6 +879,7 @@ class _EntrySheetState extends State<EntrySheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: OutlinedButton.icon(
+                        style: photoStyle,
                         onPressed: busy || checking
                             ? null
                             : () => pick(ImageSource.gallery),
@@ -879,7 +887,9 @@ class _EntrySheetState extends State<EntrySheet> {
                           Icons.photo_library_outlined,
                           size: 18,
                         ),
-                        label: const Text('从相册选择'),
+                        label: width < 130 + labelSize * 10
+                            ? const Text('相册', semanticsLabel: '从相册选择')
+                            : const Text('从相册选择'),
                       ),
                     ),
                   ],
@@ -977,19 +987,6 @@ class _EntrySheetState extends State<EntrySheet> {
                   ),
                 ),
                 if (analyzing) const Text('正在分析，可退出。已发出的请求无法撤回，离开后忽略结果。'),
-                if (estimate == null &&
-                    savedInput == null &&
-                    (imagePaths.isNotEmpty || note.text.isNotEmpty))
-                  TextButton(
-                    onPressed: busy && !analyzing
-                        ? null
-                        : () {
-                            keepInput();
-                            analyzing = false;
-                            Navigator.pop(context);
-                          },
-                    child: const Text('暂留输入并退出（本次运行有效）'),
-                  ),
                 const SizedBox(height: 8),
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,

@@ -340,6 +340,126 @@ void main() {
     expect(calls, isEmpty);
   });
 
+  testWidgets('vivo 跨 04 点读空，短暂离开后到期自动补读，零步也持续刷新', (t) async {
+    now = DateTime(2026, 12, 3, 3, 59, 59);
+    await db.setPref('steps:1', 'vivo');
+    await l.reload();
+    l.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    Future<void> advance(int seconds) async {
+      final elapsed = Duration(seconds: seconds);
+      now = now.add(elapsed);
+      await t.pump(elapsed);
+    }
+
+    try {
+      reply = {'status': 'empty'};
+      await advance(0);
+      expect(reads, isEmpty);
+      await advance(1);
+      expect(reads, hasLength(1));
+      expect(s.count, isNull);
+      l.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await advance(35);
+      s.reset();
+      await l.reload();
+      l.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      reply = {'status': 'ok', 'vivo': true, 'count': 0, 'verifiedZero': true};
+      await advance(24);
+      expect(reads, hasLength(1));
+      await advance(1);
+      expect(s.count, 0);
+      reply = {'status': 'ok', 'vivo': true, 'count': 12000};
+      await advance(60);
+      expect(s.count, 12000);
+      expect(
+        reads.every((r) => r['ask'] == false && r['vivo'] == true),
+        isTrue,
+      );
+      final budget = l.remaining;
+      await advance(60);
+      expect(l.remaining, budget);
+      await s.select(null);
+      await advance(120);
+      expect(reads, hasLength(4));
+    } finally {
+      l.didChangeAppLifecycleState(AppLifecycleState.paused);
+    }
+  });
+
+  testWidgets('系统忙每分钟只试一次，撤权等待恢复，离开前台不重试', (t) async {
+    var access = true;
+    messenger.setMockMethodCallHandler(reader, (call) async {
+      if (call.method == 'access') return access;
+      reads.add(call.arguments as Map);
+      return reply;
+    });
+    Future<void> advance(int seconds) async {
+      final elapsed = Duration(seconds: seconds);
+      now = now.add(elapsed);
+      await t.pump(elapsed);
+    }
+
+    void resume() => l.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    void pause() => l.didChangeAppLifecycleState(AppLifecycleState.paused);
+    try {
+      reply = {'status': 'busy'};
+      await db.setPref('steps:1', 'vivo');
+      await l.reload();
+      resume();
+      await advance(59);
+      expect(reads, hasLength(1));
+      await advance(1);
+      expect(reads, hasLength(2));
+      pause();
+      await advance(180);
+      expect(reads, hasLength(2));
+      access = false;
+      reply = {'status': 'denied'};
+      resume();
+      await advance(0);
+      expect(s.needsPermission, isTrue);
+      for (var i = 0; i < 3; i++) {
+        pause();
+        resume();
+        await advance(1);
+      }
+      expect(reads, hasLength(3));
+      access = true;
+      reply = {'status': 'ok', 'vivo': true, 'count': 12000};
+      pause();
+      resume();
+      await advance(0);
+      expect(s.count, 12000);
+      expect(reads, hasLength(4));
+      expect(reads.every((r) => r['ask'] == false), isTrue);
+    } finally {
+      pause();
+    }
+  });
+
+  test('切源探测成功但落库排队时离开前台，弃用旧结果并保留原选择', () async {
+    reply = {'status': 'ok', 'count': 9000};
+    await s.select(StepSource.health);
+    final entered = Completer<void>(), release = Completer<void>();
+    final queue = db.db.transaction((tx) async {
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+    reply = {'status': 'ok', 'vivo': true, 'count': 14000};
+    final switchSource = s.connect(StepSource.vivo);
+    await Future<void>.delayed(Duration.zero);
+    l.didChangeAppLifecycleState(AppLifecycleState.paused);
+    l.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    release.complete();
+    await queue;
+    expect(await switchSource, 'cancelled');
+    await settle();
+    expect(await db.pref('steps:1'), 'health');
+    expect(jsonDecode((await db.pref(s.key))!)['count'], 9000);
+    expect(s.count, 9000);
+  });
+
   test('本机零步需明确验证，已知正数不可被清零', () async {
     reply = {'status': 'ok', 'vivo': true, 'count': 0};
     expect(await s.connect(StepSource.vivo), 'empty');

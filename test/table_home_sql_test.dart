@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:pure_deficit/ai_draft.dart';
 import 'package:pure_deficit/dashboard.dart';
 import 'package:pure_deficit/entry_sheet.dart';
 import 'package:pure_deficit/database.dart';
@@ -57,6 +58,49 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  testWidgets('拍照和咨询支持图加备注，关闭放弃未提交输入，不额外展示发送说明', (t) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      DraftStorage.channel,
+      (_) async => temp.path,
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(DraftStorage.channel, null),
+    );
+    await t.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: ledger,
+        child: const MaterialApp(home: Scaffold(body: SizedBox())),
+      ),
+    );
+    for (final consult in [false, true]) {
+      final sheet = showModalBottomSheet<void>(
+        context: t.element(find.byType(Scaffold)),
+        isScrollControlled: true,
+        builder: (_) => EntrySheet(
+          consult: consult,
+          createdAt: now,
+          imagePaths: ['${temp.path}/sample.jpg'],
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('开始 AI 分析'), findsOneWidget);
+      expect(find.textContaining('接口、模型'), findsNothing);
+      expect(find.textContaining('请避开人脸'), findsNothing);
+      expect(find.textContaining('暂留输入并退出'), findsNothing);
+      expect(find.byTooltip('删除第1张图片'), findsOneWidget);
+      expect(find.text('我吃了半碗'), findsNothing);
+      await t.enterText(find.byType(TextField).first, '我吃了半碗');
+      await t.pumpAndSettle();
+      expect(find.text('我吃了半碗'), findsOneWidget);
+      await t.tap(find.byTooltip('关闭'));
+      await t.pumpAndSettle();
+      await sheet;
+      expect(ledger.pendingDraft, isNull);
+    }
+  });
+
   testWidgets('实际账本的步数、合餐暂估和个人餐替换，切人和换日不显示旧餐', (t) async {
     await t.pumpWidget(
       ChangeNotifierProvider.value(
@@ -106,6 +150,13 @@ void main() {
     await tap('拍照');
     expect(find.text('拍摄照片'), findsOneWidget);
     expect(find.text('从相册选择'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Text),
+      ),
+      findsNWidgets(2),
+    );
     expect(find.text('拍整桌'), findsNothing);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();

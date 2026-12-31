@@ -57,11 +57,11 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '轻缺口',
       packageName: 'io.github.hzz219.belight',
-      version: '2.4.0',
-      buildNumber: '21',
+      version: '2.4.3',
+      buildNumber: '24',
       buildSignature: '',
     );
-    var version = '2.4.0';
+    var version = '2.4.3';
     final service = UpdateService(
       createClient: () => MockClient((request) async {
         expect(request.url.toString(), kUpdateCheckUrl);
@@ -79,10 +79,20 @@ void main() {
     expect(service.stepTrial, isFalse);
     expect(service.latest!.version.toString(), version);
     expect(service.available, isFalse);
-    version = '2.4.1';
+    version = '2.4.4';
     await service.check();
     expect(service.unread, isTrue);
-    expect(service.latest!.download.path, endsWith('/v2.4.1/BeLight.apk'));
+    expect(service.latest!.download.path, endsWith('/v2.4.4/BeLight.apk'));
+    PackageInfo.setMockInitialValues(
+      appName: '轻缺口',
+      packageName: 'io.github.hzz219.belight',
+      version: '2.4.4',
+      buildNumber: '25',
+      buildSignature: '',
+    );
+    await service.check();
+    expect(service.available, isFalse);
+    expect(service.unread, isFalse);
   });
 
   test('静态 JSON、GitHub 回退链接和 SemVer 优先级', () async {

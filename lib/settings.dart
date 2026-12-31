@@ -459,7 +459,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const Padding(
                     padding: EdgeInsets.only(bottom: 12),
                     child: Text(
-                      '个人 AI 分析会发送描述、所选照片和当日状态（含档案、体重、今日明细与活动档位）。顾问刷新可能自动发送当日状态。切换活动档位不会触发请求，步数读数、来源和通知内容不发送。',
+                      '请避开人脸。点击 AI 分析后，才会向当前启用的接口和模型发送描述、所选照片和当日状态（含档案、体重、今日明细与活动档位）。顾问刷新可能自动发送当日状态。切换活动档位不会触发请求，步数读数、来源和通知内容不发送。',
                       style: TextStyle(fontSize: 13),
                     ),
                   ),
